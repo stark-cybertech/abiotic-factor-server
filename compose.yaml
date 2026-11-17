@@ -1,0 +1,54 @@
+# Reference deployment, hardened. Works with `docker compose` and
+# `podman compose` (docker-compose provider) alike.
+#
+#   cp .env.example .env    # set passwords and the server name
+#   docker compose up -d
+#   docker compose logs -f
+#
+# Every directive below is explained in docs/HARDENING.md.
+
+name: abiotic-factor
+
+services:
+  server:
+    image: ghcr.io/stark-cybertech/abiotic-factor-server:latest
+    restart: unless-stopped
+
+    # Values come from .env (read by compose automatically). All are optional.
+    environment:
+      AF_SERVER_NAME: ${AF_SERVER_NAME:-Abiotic Factor Server}
+      AF_SERVER_PASSWORD: ${AF_SERVER_PASSWORD:-}
+      AF_ADMIN_PASSWORD: ${AF_ADMIN_PASSWORD:-}
+      AF_MAX_PLAYERS: ${AF_MAX_PLAYERS:-6}
+      AF_GAME_PORT: ${AF_GAME_PORT:-7777}
+      AF_QUERY_PORT: ${AF_QUERY_PORT:-27015}
+      AF_WORLD_SAVE_NAME: ${AF_WORLD_SAVE_NAME:-Cascade}
+      AF_AUTO_UPDATE: ${AF_AUTO_UPDATE:-true}
+      AF_VALIDATE_FILES: ${AF_VALIDATE_FILES:-false}
+      AF_EXTRA_ARGS: ${AF_EXTRA_ARGS:-}
+
+    # Host port must equal container port: Steam advertises the port the
+    # server listens on.
+    ports:
+      - "${AF_GAME_PORT:-7777}:${AF_GAME_PORT:-7777}/udp"
+      - "${AF_QUERY_PORT:-27015}:${AF_QUERY_PORT:-27015}/udp"
+
+    volumes:
+      - data:/data
+
+    # --- hardening -----------------------------------------------------------
+    user: "10000:10000"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+    # SIGINT (the image's STOPSIGNAL) makes the server save and exit; give it
+    # time to do so before the engine sends SIGKILL. See docs/HARDENING.md.
+    stop_grace_period: 2m
+
+volumes:
+  data:
