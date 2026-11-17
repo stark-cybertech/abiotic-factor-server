@@ -96,5 +96,77 @@ Put the result in `DEPOTDOWNLOADER_SHA256` in the `Dockerfile`.
 
 ## Releasing (maintainers)
 
-Push a `vX.Y.Z` tag. CI pushes `X.Y.Z`, `X.Y`, `X` and `latest` to GHCR.
-Renovate then bumps the NixOS module's default image tag.
+Images are built and pushed **only by CI**, from a `vX.Y.Z` tag
+(`.github/workflows/image.yml`, job `push`). That way every published image
+has passed lint and the smoke test, and carries provenance and an SBOM.
+No registry credentials are stored: the job logs in with the workflow's own
+`GITHUB_TOKEN` (`packages: write`).
+
+| Event | What CI does |
+|---|---|
+| Pull request, push to `main` | lint, build, smoke test. Nothing is pushed. |
+| Tag `vX.Y.Z` | the same, then build and push `X.Y.Z`, `X.Y`, `X` and `latest` |
+
+### One-time setup
+
+1. Create the repository `stark-cybertech/abiotic-factor-server` on GitHub,
+   then add it as a remote and push `main`:
+   ```sh
+   git remote add origin git@github.com:stark-cybertech/abiotic-factor-server.git
+   git push -u origin main
+   ```
+2. **Actions**: check that the `image` workflow ran green on `main`. This is
+   its first real run with Docker; nothing is published yet.
+3. **Org settings** (Settings → Actions → General): Actions allowed, and
+   workflows may request `packages: write`. (The job requests it
+   explicitly, so the default read-only token setting is fine.)
+4. Install the Renovate GitHub app on the repository (optional, for the
+   automatic updates).
+
+### Each release
+
+```sh
+git tag -a v0.1.0 -m "v0.1.0"
+git push origin v0.1.0
+```
+
+Watch the `image` workflow; the `push` job runs after `build-test`
+passes. Then:
+
+- **First release only:** in the org's *Packages* →
+  `abiotic-factor-server` → *Package settings*, check that the repository
+  is linked (via the `org.opencontainers.image.source` label) and set the
+  visibility to **Public**. New GHCR packages can start out private, and
+  the README's anonymous `docker pull` only works on a public package.
+- Check that it pulls without logging in:
+  ```sh
+  docker logout ghcr.io
+  docker pull ghcr.io/stark-cybertech/abiotic-factor-server:0.1.0
+  docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' \
+    ghcr.io/stark-cybertech/abiotic-factor-server:0.1.0     # -> 0.1.0
+  ```
+- The NixOS module's `defaultImage` names a tag (currently `0.1.0`), and
+  that tag only exists after this release. For later releases, Renovate
+  opens a PR to bump it; merge it so flake users get the new image.
+
+Use [semver](https://semver.org): patch for image or base updates, minor
+for new `AF_*` variables, major for anything that breaks existing
+deployments (a renamed variable, a changed UID, a new data layout).
+
+### Manual push (emergency only)
+
+If CI is unavailable, a maintainer can push from a workstation. This needs a
+**classic** personal access token with `write:packages`; GHCR does not
+accept fine-grained tokens. A manual push has no provenance or SBOM, so
+run the smoke test first:
+
+```sh
+v=0.1.1
+docker build --build-arg VERSION=$v -t ghcr.io/stark-cybertech/abiotic-factor-server:$v .
+tests/smoke.sh ghcr.io/stark-cybertech/abiotic-factor-server:$v
+echo "$GHCR_TOKEN" | docker login ghcr.io -u <github-user> --password-stdin
+docker push ghcr.io/stark-cybertech/abiotic-factor-server:$v
+```
+
+With Podman, build with `--format docker`, or the `HEALTHCHECK` is lost.
+Tag the commit `v$v` afterwards, so the release and the image match.
