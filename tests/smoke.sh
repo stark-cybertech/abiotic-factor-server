@@ -62,15 +62,27 @@ hc="$("$ENGINE" image inspect "$IMAGE" --format '{{if .Config.Healthcheck}}{{jso
     || bad "HEALTHCHECK missing (podman: build with --format docker)"
 
 # Game files must never be in an image layer.
-"$ENGINE" save -q -o "$TMP/image.tar" "$IMAGE" >/dev/null
+# No -q: Docker's save has no such flag (Podman's does); Podman's progress
+# goes to stderr, Docker's save is silent.
+"$ENGINE" save -o "$TMP/image.tar" "$IMAGE" >/dev/null
 mkdir -p "$TMP/x" && tar -xf "$TMP/image.tar" -C "$TMP/x"
-leaked=""
+leaked="" layers=0 control=0
 while IFS= read -r -d '' f; do
     if names="$(tar -tf "$f" 2>/dev/null)"; then
+        layers=$((layers + 1))
+        grep -q 'usr/local/bin/launcher\.sh$' <<< "$names" && control=1
         leaked+="$(grep -iE '(AbioticFactor/|\.pak$|\.ucas$|\.utoc$|Shipping\.exe$|steamapps/)' <<< "$names" || true)"
     fi
 done < <(find "$TMP/x" -type f -size +0 -print0)
-[[ -z "$leaked" ]] && ok "no game files in any image layer" || { bad "game files in image layers:"; echo "$leaked" | head; }
+# Positive control: if the export format ever changes so that no layer can
+# be listed, the scan must fail rather than pass on nothing.
+if (( control == 0 )); then
+    bad "layer scan could not read the layers (launcher.sh not found in ${layers} tar files)"
+elif [[ -z "$leaked" ]]; then
+    ok "no game files in any image layer (${layers} tar files scanned)"
+else
+    bad "game files in image layers:"; echo "$leaked" | head
+fi
 rm -rf "$TMP/x" "$TMP/image.tar"
 
 echo "== runtime hardening"
