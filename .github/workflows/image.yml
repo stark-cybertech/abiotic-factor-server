@@ -64,6 +64,17 @@ jobs:
       contents: read
       packages: write
     steps:
+      # metadata-action produces no tags for anything that is not semver
+      # (e.g. "v0.1"), and buildx then fails with "tag is needed when
+      # pushing to registry". Say what is actually wrong instead.
+      - name: Tag must be vX.Y.Z
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Tag '${TAG}' is not vX.Y.Z (e.g. v0.1.0). Nothing was pushed. Delete it and push a full semver tag."
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - id: meta
