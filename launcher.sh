@@ -23,7 +23,7 @@ readonly MIN_FREE_GB=8
 
 log()  { printf '[launcher] %s\n' "$*"; }
 warn() { printf '[launcher] WARNING: %s\n' "$*" >&2; }
-die()  { printf '[launcher] ERROR: %s\n' "$*" >&2; exit "${2:-1}"; }
+die()  { printf '[launcher] ERROR: %s\n' "$1" >&2; exit "${2:-1}"; }
 state() { printf '%s\n' "$1" > "$STATE_FILE" 2>/dev/null || true; }
 
 ###############################################################################

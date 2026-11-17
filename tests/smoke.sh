@@ -120,7 +120,7 @@ expect "foreign-owned bind mount explained" 3 'userns=keep-id:uid=10000,gid=1000
 
 echo "== stub game directory (AF_AUTO_UPDATE=false, AF_DRY_RUN=true)"
 "$ENGINE" volume create "$VOL" >/dev/null
-expect "missing server explained" 4 'Start once with AF_AUTO_UPDATE=true' -- \
+expect "missing server explained" 4 'Start once with AF_AUTO_UPDATE=true to download it\.$' -- \
     -v "$VOL:/data" -e AF_AUTO_UPDATE=false "$IMAGE"
 
 run_sh -v "$VOL:/data" "$IMAGE" -c \
