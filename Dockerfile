@@ -9,17 +9,22 @@
 # Base image, pinned by digest. Renovate bumps the digest (renovate.json).
 ARG DEBIAN_IMAGE=debian:stable-slim@sha256:cd9f2189b62dc5ce003b22ad8cb109bbc3cef8ddcc8bc13771472a6edeb16980
 
+# DepotDownloader release, pinned, and the SHA-256 of its linux-x64 zip.
+# Both must change together (Renovate bumps the version; see CONTRIBUTING.md).
+# renovate: datasource=github-releases depName=SteamRE/DepotDownloader extractVersion=^DepotDownloader_(?<version>.+)$
+ARG DEPOTDOWNLOADER_VERSION=3.4.0
+# SHA-256 of DepotDownloader-linux-x64.zip for the version above.
+# Must be updated together with the version (see CONTRIBUTING.md).
+ARG DEPOTDOWNLOADER_SHA256=a999dec66b4850fc961bd50366696d23c2d0fad7b18790e6a5647b2f19097a53
+
 ###############################################################################
 # Stage 1: fetch and verify DepotDownloader. Nothing from this stage except
 # the verified binary reaches the final image (no curl/unzip there).
 ###############################################################################
 FROM ${DEBIAN_IMAGE} AS fetch
 
-# renovate: datasource=github-releases depName=SteamRE/DepotDownloader extractVersion=^DepotDownloader_(?<version>.+)$
-ARG DEPOTDOWNLOADER_VERSION=3.4.0
-# SHA-256 of DepotDownloader-linux-x64.zip for the version above.
-# Must be updated together with the version (see CONTRIBUTING.md).
-ARG DEPOTDOWNLOADER_SHA256=a999dec66b4850fc961bd50366696d23c2d0fad7b18790e6a5647b2f19097a53
+ARG DEPOTDOWNLOADER_VERSION
+ARG DEPOTDOWNLOADER_SHA256
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
@@ -43,7 +48,7 @@ RUN curl -fsSL --proto '=https' --tlsv1.2 -o dd.zip \
 FROM ${DEBIAN_IMAGE}
 
 ARG VERSION=dev
-ARG DEPOTDOWNLOADER_VERSION=3.4.0
+ARG DEPOTDOWNLOADER_VERSION
 
 LABEL org.opencontainers.image.title="abiotic-factor-server" \
       org.opencontainers.image.description="Non-root, read-only-rootfs friendly Abiotic Factor dedicated server (Wine). Contains no game files; the server is downloaded from Steam on first start." \

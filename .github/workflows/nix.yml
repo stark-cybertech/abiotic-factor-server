@@ -1,0 +1,24 @@
+# Optional NixOS module checks. Deliberately a separate workflow: a failure
+# here never blocks image builds or releases (image.yml).
+name: nix
+
+on:
+  push:
+    branches: [main]
+    paths: ["nix/**", "flake.nix", "flake.lock", ".github/workflows/nix.yml"]
+  pull_request:
+    paths: ["nix/**", "flake.nix", "flake.lock", ".github/workflows/nix.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  flake-check:
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      # Evaluation-only: no image pull, no game download.
+      - run: nix flake check -L
