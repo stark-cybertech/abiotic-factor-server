@@ -7,7 +7,7 @@
 # Runs as the unprivileged image user (UID 10000). It never tries to fix
 # permissions itself; it explains what to run on the host instead.
 #
-# Usage: launcher.sh [run|healthcheck]   (default: run)
+# Usage: launcher.sh [run|healthcheck|mask]   (default: run)
 
 set -euo pipefail
 shopt -s nullglob
@@ -205,13 +205,35 @@ ensure_prefix() {
 }
 
 ###############################################################################
-# Log forwarding: the server writes Saved/Logs/AbioticFactor.log. Follow it
-# by name (the server rotates it on start) and copy it to our stdout so that
-# `docker logs` shows it. The tail process is reparented to tini on exec.
+# Log forwarding and secret masking.
+#
+# The server writes its full log to Saved/Logs/AbioticFactor.log and, under
+# Wine, a shorter copy of it to stdout. We follow the file by name (the
+# server rotates it on every start) and discard the server's stdout, so
+# `docker logs` shows the complete log exactly once. stderr (Wine and crash
+# output) is kept.
+#
+# The server logs its own command line ("LogInit: Command Line: ...
+# -ServerPassword=..."), so everything we forward goes through mask().
+# Literal replacement, longest secret first. The log FILE on
+# disk still contains the passwords; that is the game's doing.
 ###############################################################################
+mask() {
+    # Pure bash on purpose: secrets never appear in any process's argv
+    # (visible to every host user via ps), and there is no awk input
+    # buffering. Quoted patterns are literal, not globs.
+    local line a="$AF_SERVER_PASSWORD" b="$AF_ADMIN_PASSWORD"
+    if (( ${#b} > ${#a} )); then local t="$a"; a="$b"; b="$t"; fi
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ -n "$a" ]] && line="${line//"$a"/********}"
+        [[ -n "$b" ]] && line="${line//"$b"/********}"
+        printf '%s\n' "$line"
+    done
+}
+
 forward_log() {
     mkdir -p "$LOG_DIR"
-    tail -n 0 -F "$LOG_FILE" 2>/dev/null &
+    tail -n 0 -F "$LOG_FILE" 2>/dev/null | mask &
 }
 
 ###############################################################################
@@ -229,7 +251,10 @@ run() {
     #   https://github.com/DFJacob/AbioticFactorDedicatedServer/wiki/Technical-%E2%80%90-Launch-Parameters
     #   https://github.com/DFJacob/AbioticFactorDedicatedServer/wiki/Guide-%E2%80%90-Quickstart
     # (wiki revision c99aecc, 2026-10-27).
-    # -log/-newconsole are omitted: they only open a console window.
+    # -log/-newconsole are omitted: they only open a console window (and do
+    # not make Ctrl-C/SIGINT graceful under Wine; see docs/HARDENING.md).
+    # -tcp (from community Linux guides, not in the official docs) is not
+    # needed: tested, the server registers with Steam and EOS without it.
     # -NoAsyncLoadingThread is omitted: the Launch Parameters page says it is
     # "not currently recommended after server community feedback".
     local cmd=(
@@ -266,11 +291,13 @@ run() {
     forward_log
     state server
     cd "${SERVER_DIR}/AbioticFactor/Binaries/Win64"
-    exec "${cmd[@]}"
+    # exec keeps the server as tini's direct child (signals, exit code).
+    exec "${cmd[@]}" >/dev/null 2> >(mask >&2)
 }
 
 case "${1:-run}" in
     run) run ;;
     healthcheck) healthcheck ;;
-    *) die "unknown command '$1' (expected: run, healthcheck)" 64 ;;
+    mask) mask ;;   # stdin -> stdout with passwords masked (used by tests)
+    *) die "unknown command '$1' (expected: run, healthcheck, mask)" 64 ;;
 esac

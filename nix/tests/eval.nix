@@ -54,8 +54,7 @@ let
       (c defaults).image == "ghcr.io/stark-cybertech/abiotic-factor-server:0.1.0";
     defaultUser = (c defaults).user == "10000:10000";
     defaultHardening = lib.all (has (c defaults).extraOptions) hardening;
-    defaultStop = has (c defaults).extraOptions "--stop-signal=SIGINT"
-      && has (c defaults).extraOptions "--stop-timeout=120";
+    defaultStop = has (c defaults).extraOptions "--stop-timeout=30";
     defaultNoMemory = !(lib.any (lib.hasPrefix "--memory") (c defaults).extraOptions);
     defaultNoUserns = !(lib.any (lib.hasPrefix "--userns") (c defaults).extraOptions);
     defaultPorts = (c defaults).ports == [ "7777:7777/udp" "27015:27015/udp" ];
@@ -75,7 +74,8 @@ let
     defaultTmpfiles =
       let d = defaults.systemd.tmpfiles.settings."10-abiotic-factor"."/var/lib/abiotic-factor".d;
       in d.user == "10000" && d.group == "10000" && d.mode == "0750";
-    defaultTimeoutStop = (unit defaults).serviceConfig.TimeoutStopSec == 150;
+    # systemd must outlast podman's own stop timeout.
+    defaultTimeoutStop = (unit defaults).serviceConfig.TimeoutStopSec > 30;
 
     # The rendered podman command line carries every hardening flag.
     unitScriptHardened =
@@ -85,7 +85,7 @@ let
         "-v /var/lib/abiotic-factor:/data"
         "-p 7777:7777/udp"
         "-p 27015:27015/udp"
-        "--stop-signal=SIGINT"
+        "--stop-timeout=30"
       ]);
 
     # --- custom --------------------------------------------------------------

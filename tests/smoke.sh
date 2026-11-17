@@ -137,6 +137,15 @@ if grep -q -- '-ServerPassword=\*\*\*\*\*\*\*\*' <<< "$out" && grep -q -- '-Admi
    && ! grep -q SENTINEL <<< "$out"; then ok "passwords masked in logs"
 else bad "password masking"; fi
 
+# The game logs its own command line, passwords included; the launcher
+# masks everything it forwards. Glob/regex characters must match literally.
+out="$(printf 'LogInit: Command Line: -ServerPassword=p*[a]s.s -AdminPassword=adm-p*[a]s.s\nplain p line\n' \
+       | run -i --entrypoint /usr/local/bin/launcher.sh \
+           -e 'AF_SERVER_PASSWORD=p*[a]s.s' -e 'AF_ADMIN_PASSWORD=adm-p*[a]s.s' "$IMAGE" mask)"
+if [[ "$out" == $'LogInit: Command Line: -ServerPassword=******** -AdminPassword=********\nplain p line' ]]; then
+    ok "forwarded server output is masked (literal match)"
+else bad "mask output: ${out}"; fi
+
 out="$(run_sh -v "$VOL:/data" "$IMAGE" -c 'test -f /data/wine/system.reg && stat -c %u:%g /data/wine')"
 [[ "$out" == "10000:10000" ]] && ok "prefix persisted in /data/wine, owned 10000" || bad "prefix: ${out}"
 

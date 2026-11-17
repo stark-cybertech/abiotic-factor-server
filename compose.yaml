@@ -46,9 +46,10 @@ services:
     security_opt:
       - no-new-privileges:true
 
-    # SIGINT (the image's STOPSIGNAL) makes the server save and exit; give it
-    # time to do so before the engine sends SIGKILL. See docs/HARDENING.md.
-    stop_grace_period: 2m
+    # The server cannot be stopped gracefully (no signal makes it save under
+    # Wine; it relies on its ~30 min autosave). It exits within ~3 s of
+    # SIGTERM; 30 s covers wineserver teardown. See docs/HARDENING.md.
+    stop_grace_period: 30s
 
 volumes:
   data:

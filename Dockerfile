@@ -100,8 +100,9 @@ VOLUME ["/data"]
 # 7777/udp game, 27015/udp Steam query.
 EXPOSE 7777/udp 27015/udp
 
-# STOPSIGNAL: see docs/HARDENING.md, "Graceful stop".
-STOPSIGNAL SIGINT
+# No STOPSIGNAL override: tested, neither SIGTERM nor SIGINT (with or without
+# -log or a TTY) makes the server save under Wine; both end it within ~3 s.
+# See docs/HARDENING.md, "Graceful stop".
 
 # Healthcheck: while the launcher is still downloading or creating the Wine
 # prefix it reports healthy if it is alive (the first download can take far

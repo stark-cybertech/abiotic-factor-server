@@ -158,17 +158,11 @@ in
         "--tmpfs=/tmp"
         "--cap-drop=ALL"
         "--security-opt=no-new-privileges"
-        "--stop-signal=SIGINT"
-        "--stop-timeout=120"
+        # Same as compose's stop_grace_period. No stop signal saves the
+        # world (see docs/HARDENING.md); the server exits within ~3 s.
+        "--stop-timeout=30"
       ] ++ lib.optional (cfg.memoryMax != null) "--memory=${cfg.memoryMax}";
     };
-
-    # oci-containers defaults TimeoutStopSec to 120 s, the same as our podman
-    # --stop-timeout, so systemd could kill podman while the server is still
-    # saving. Give podman 30 s of headroom. Priority 90 beats the module's plain
-    # assignment; users can still use lib.mkForce.
-    systemd.services."${config.virtualisation.oci-containers.backend}-abiotic-factor".serviceConfig.TimeoutStopSec =
-      lib.mkOverride 90 150;
 
     networking.firewall.allowedUDPPorts = mkIf cfg.openFirewall [ cfg.ports.game cfg.ports.query ];
   };
