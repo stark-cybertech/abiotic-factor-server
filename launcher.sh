@@ -19,7 +19,7 @@ readonly EXE_REL="AbioticFactor/Binaries/Win64/AbioticFactorServer-Win64-Shippin
 readonly LOG_DIR="${SERVER_DIR}/AbioticFactor/Saved/Logs"
 readonly LOG_FILE="${LOG_DIR}/AbioticFactor.log"
 readonly STATE_FILE=/tmp/af-launcher.state
-readonly MIN_FREE_GB=12
+readonly MIN_FREE_GB=8
 
 log()  { printf '[launcher] %s\n' "$*"; }
 warn() { printf '[launcher] WARNING: %s\n' "$*" >&2; }
@@ -179,7 +179,7 @@ update_game() {
     local args=(-app "$APP_ID" -os windows -osarch 64 -dir "$SERVER_DIR")
     [[ "$AF_VALIDATE_FILES" == true ]] && args+=(-validate)
     log "Updating server files from Steam (app ${APP_ID}, anonymous, DepotDownloader ${DEPOTDOWNLOADER_VERSION:-?})."
-    [[ -f "${SERVER_DIR}/${EXE_REL}" ]] || log "First start: downloading roughly 8 GB. This can take a while."
+    [[ -f "${SERVER_DIR}/${EXE_REL}" ]] || log "First start: downloading about 3.5 GB (plus ~0.8 GB Wine prefix). This can take a while."
     mkdir -p "$SERVER_DIR"
     ( cd "$DATA_DIR" && DepotDownloader "${args[@]}" ) \
         || die "DepotDownloader failed (see output above). Check network access to Steam and free space in ${DATA_DIR}." 5
