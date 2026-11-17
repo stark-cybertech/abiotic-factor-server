@@ -64,6 +64,9 @@ docker compose logs -f
 hardening options on. Every one of them is explained in
 [docs/HARDENING.md](docs/HARDENING.md).
 
+Step-by-step deployment, backups, restores and updates:
+**[docs/RUNBOOK.md](docs/RUNBOOK.md)**.
+
 ### NixOS
 
 The flake provides a module that runs **the same image** through
