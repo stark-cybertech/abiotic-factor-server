@@ -26,6 +26,7 @@ services:
       AF_AUTO_UPDATE: ${AF_AUTO_UPDATE:-true}
       AF_VALIDATE_FILES: ${AF_VALIDATE_FILES:-false}
       AF_EXTRA_ARGS: ${AF_EXTRA_ARGS:-}
+      AF_SANDBOX_INI: ${AF_SANDBOX_INI:-}
 
     # Host port must equal container port: Steam advertises the port the
     # server listens on.
@@ -35,6 +36,12 @@ services:
 
     volumes:
       - data:/data
+      # Managed sandbox settings (difficulty, loot respawn, ...). To use:
+      #   cp SandboxSettings.ini.example SandboxSettings.ini
+      # uncomment the line below and set AF_SANDBOX_INI=/config/SandboxSettings.ini
+      # in .env. Create the file first: if it is missing, Docker mounts an
+      # empty directory in its place (the launcher then explains the fix).
+      # - ./SandboxSettings.ini:/config/SandboxSettings.ini:ro
 
     # --- hardening -----------------------------------------------------------
     user: "10000:10000"

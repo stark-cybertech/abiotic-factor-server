@@ -1,0 +1,99 @@
+[SandboxSettings]
+; Managed sandbox settings for the Abiotic Factor dedicated server.
+;
+;   cp SandboxSettings.ini.example SandboxSettings.ini
+;
+; then uncomment the SandboxSettings.ini volume in compose.yaml and set
+; AF_SANDBOX_INI=/config/SandboxSettings.ini in .env. The launcher checks the
+; file and installs it on every start, so this file always wins over changes
+; made in-game. Restart the container after editing it.
+;
+; Every value below is the game's default. Ranges are from the official list:
+; https://github.com/DFJacob/AbioticFactorDedicatedServer/wiki/Technical-%E2%80%90-Sandbox-Options
+; Booleans are True/False. Multipliers are decimals (1.0 = normal).
+
+; --- World ------------------------------------------------------------------
+; 1 = Normal, 2 = Hard, 3 = Apocalyptic.
+GameDifficulty=1
+; AllowIronMode requires HardcoreMode=True.
+HardcoreMode=False
+AllowIronMode=True
+AllowLocalOnlyMods=True
+LootRespawnEnabled=False
+PowerSocketsOffAtNight=True
+; 0 = Normal, 1 = Always day, 2 = Always night.
+DayNightCycleState=0
+; 0.1 to 3.
+DayNightCycleSpeedMultiplier=1.0
+; 1 = Never ... 5 = Daily.
+WeatherFrequency=3
+; 0 to 10.0.
+SinkRefillRate=1.0
+TaintedSinkWater=False
+InvisibleRadiation=False
+RadiationDealsDamage=False
+HomeWorlds=True
+
+; --- Food -------------------------------------------------------------------
+; 0.0 to 2.0.
+FoodSpoilSpeedMultiplier=1.0
+RefrigerationEffectivenessMultiplier=1.0
+
+; --- Enemies ----------------------------------------------------------------
+; 0.5 to 3.
+EnemySpawnRate=1.0
+; 0.75 to 3.0.
+EnemyHealthMultiplier=1.0
+; 0.25 to 3.0.
+EnemyPlayerDamageMultiplier=1.0
+; 0 to 5.0.
+EnemyDeployableDamageMultiplier=1.0
+; 0.1 to 3.0.
+DetectionSpeedMultiplier=1.0
+; 0 = Pathetic ... 4 = Precise.
+EnemyAccuracy=2
+ApocalypticAbilities=False
+MaximizeEnemySpawns=False
+
+; --- Players ----------------------------------------------------------------
+; 0.0 to 3.0.
+DamageToAlliesMultiplier=0.5
+; 0.0 to 2.0 each.
+HungerSpeedMultiplier=1.0
+ThirstSpeedMultiplier=1.0
+FatigueSpeedMultiplier=1.0
+ContinenceSpeedMultiplier=1.0
+; Negative values take points away.
+BonusPerkPoints=0
+; 0.0 to 3.
+PlayerXPGainMultiplier=1.0
+BaseInventorySize=12
+; 0 = Keep all items ... 5 = All items destroyed.
+DeathPenalties=1
+; 0.0 to 1.0.
+DurabilityLossOnDeathMultiplier=0.1
+; 0 = None ... 6 = Random.
+FirstTimeStartingWeapon=0
+ShowDeathMessages=True
+AllowRecipeSharing=True
+AllowPagers=True
+AllowTransmog=True
+AllowCharacterReset=True
+DisableResearchMinigame=False
+HostAccessPlayerCorpses=True
+
+; --- Items ------------------------------------------------------------------
+; 1.0 to 30.
+ItemStackSizeMultiplier=1.0
+; 0.0 to 5.0.
+ItemWeightMultiplier=1.0
+; 0.1 to 10.0.
+ItemDurabilityMultiplier=1.0
+StorageByTag=True
+
+; --- Building ---------------------------------------------------------------
+; 0 removes the limit.
+StructuralSupportLimit=5
+; 0 = No support required.
+BridgeSupports=2
+PlayerFurnitureDestruction=False

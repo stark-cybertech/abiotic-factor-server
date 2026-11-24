@@ -18,6 +18,10 @@ readonly SERVER_DIR="${DATA_DIR}/server"
 readonly EXE_REL="AbioticFactor/Binaries/Win64/AbioticFactorServer-Win64-Shipping.exe"
 readonly LOG_DIR="${SERVER_DIR}/AbioticFactor/Saved/Logs"
 readonly LOG_FILE="${LOG_DIR}/AbioticFactor.log"
+readonly SAVED_DIR="${SERVER_DIR}/AbioticFactor/Saved"
+# -SandboxIniPath is relative to Saved/ (official Launch Parameters page).
+readonly SANDBOX_REL="Config/Managed/SandboxSettings.ini"
+readonly SANDBOX_MAX_BYTES=65536
 readonly STATE_FILE=/tmp/af-launcher.state
 readonly MIN_FREE_GB=8
 
@@ -40,6 +44,7 @@ AF_WORLD_SAVE_NAME="${AF_WORLD_SAVE_NAME:-Cascade}"
 AF_AUTO_UPDATE="${AF_AUTO_UPDATE:-true}"
 AF_VALIDATE_FILES="${AF_VALIDATE_FILES:-false}"
 AF_EXTRA_ARGS="${AF_EXTRA_ARGS:-}"
+AF_SANDBOX_INI="${AF_SANDBOX_INI:-}"
 AF_DRY_RUN="${AF_DRY_RUN:-false}"
 
 ###############################################################################
@@ -108,12 +113,98 @@ validate_env() {
         fi
     done
 
+    validate_sandbox_ini
+
     if (( ${#errors[@]} > 0 )); then
         printf '[launcher] ERROR: invalid configuration:\n' >&2
         printf '  - %s\n' "${errors[@]}" >&2
         printf '[launcher] See README.md, "Configuration", for every AF_* variable.\n' >&2
         exit 2
     fi
+}
+
+###############################################################################
+# Managed sandbox settings (AF_SANDBOX_INI).
+#
+# Empty: the server uses the per-world file in
+# Saved/SaveGames/Server/Worlds/<world>/SandboxSettings.ini, as before.
+# Set: the file (normally a read-only mount at /config/SandboxSettings.ini)
+# is checked, copied to Saved/${SANDBOX_REL} on every start and passed with
+# -SandboxIniPath. The copy is what the server reads (and may write); the
+# source always wins on the next start.
+###############################################################################
+validate_sandbox_ini() {
+    [[ -n "$AF_SANDBOX_INI" ]] || return 0
+    # Unreal parses launch parameters case-insensitively.
+    if [[ "${AF_EXTRA_ARGS,,}" == *-sandboxinipath=* ]]; then
+        err "AF_EXTRA_ARGS contains -SandboxIniPath= while AF_SANDBOX_INI is set; use only AF_SANDBOX_INI."
+    fi
+    local f="$AF_SANDBOX_INI"
+    if [[ "$f" != /* ]]; then
+        err "AF_SANDBOX_INI='${f}' must be an absolute path inside the container (e.g. /config/SandboxSettings.ini)."
+        return 0
+    fi
+    if [[ -d "$f" ]]; then
+        err "AF_SANDBOX_INI='${f}' is a directory, not a file. Docker creates a directory when the host file of a bind mount does not exist: stop the container, delete that directory on the host, create the file (cp SandboxSettings.ini.example SandboxSettings.ini) and start again."
+        return 0
+    fi
+    if [[ ! -e "$f" ]]; then
+        err "AF_SANDBOX_INI='${f}' does not exist. Mount the file there (compose.yaml: uncomment the SandboxSettings.ini volume) or unset AF_SANDBOX_INI."
+        return 0
+    fi
+    if [[ ! -f "$f" || ! -r "$f" ]]; then
+        err "AF_SANDBOX_INI='${f}' is not a readable regular file for UID $(id -u) (on the host: chmod 0644 it, or chown it to 10000)."
+        return 0
+    fi
+    local size
+    size="$(stat -c %s "$f")"
+    if (( size == 0 )); then
+        err "AF_SANDBOX_INI='${f}' is empty."
+        return 0
+    elif (( size > SANDBOX_MAX_BYTES )); then
+        err "AF_SANDBOX_INI='${f}' is ${size} bytes; a sandbox settings file is a few KB (limit ${SANDBOX_MAX_BYTES})."
+        return 0
+    fi
+    # Format: [SandboxSettings] first, then Key=Value lines. ';' and '#'
+    # comments and blank lines are allowed; CRLF line endings too.
+    local line n=0 header=0 keys=0 bad=()
+    local re_skip='^[[:space:]]*([;#].*)?$' re_section='^\[.*\]$' re_kv='^[A-Za-z][A-Za-z0-9_]*=[^[:cntrl:]]*$'
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        n=$((n + 1))
+        line="${line%$'\r'}"
+        [[ "$line" =~ $re_skip ]] && continue
+        if [[ "$line" == "[SandboxSettings]" ]]; then
+            if (( header )); then bad+=("line ${n}: duplicate [SandboxSettings] header"); fi
+            header=1
+        elif [[ "$line" =~ $re_section ]]; then
+            bad+=("line ${n}: unexpected section ${line} (only [SandboxSettings] is used)")
+        elif [[ "$line" =~ $re_kv ]]; then
+            if (( ! header )); then bad+=("line ${n}: key before the [SandboxSettings] header"); fi
+            keys=$((keys + 1))
+        else
+            bad+=("line ${n}: not Key=Value")
+        fi
+    done < "$f"
+    (( header )) || bad+=("no [SandboxSettings] header")
+    (( keys )) || bad+=("no settings")
+    if (( ${#bad[@]} > 0 )); then
+        local msg
+        msg="$(printf '%s; ' "${bad[@]:0:5}")"
+        (( ${#bad[@]} > 5 )) && msg+="... and $(( ${#bad[@]} - 5 )) more; "
+        err "AF_SANDBOX_INI='${f}' is not a valid SandboxSettings.ini: ${msg%; }."
+    fi
+}
+
+install_sandbox_ini() {
+    [[ -n "$AF_SANDBOX_INI" ]] || return 0
+    local dst="${SAVED_DIR}/${SANDBOX_REL}" tmp
+    mkdir -p "${dst%/*}"
+    tmp="${dst}.tmp.$$"
+    if ! { cp -- "$AF_SANDBOX_INI" "$tmp" && chmod 0644 "$tmp" && mv -f -- "$tmp" "$dst"; }; then
+        rm -f -- "$tmp"
+        die "could not copy ${AF_SANDBOX_INI} to ${dst}." 7
+    fi
+    log "Sandbox settings: ${AF_SANDBOX_INI} -> Saved/${SANDBOX_REL} (sha256 $(sha256sum < "$dst" | cut -c1-12)). In-game sandbox changes are replaced on every start."
 }
 
 ###############################################################################
@@ -246,6 +337,7 @@ run() {
     check_free_space
     update_game
     ensure_prefix
+    install_sandbox_ini
 
     # Command-line flags, verified against the official documentation:
     #   https://github.com/DFJacob/AbioticFactorDedicatedServer/wiki/Technical-%E2%80%90-Launch-Parameters
@@ -272,6 +364,9 @@ run() {
     fi
     if [[ -n "$AF_ADMIN_PASSWORD" ]]; then
         cmd+=("-AdminPassword=${AF_ADMIN_PASSWORD}"); shown+=("-AdminPassword=********")
+    fi
+    if [[ -n "$AF_SANDBOX_INI" ]]; then
+        cmd+=("-SandboxIniPath=${SANDBOX_REL}"); shown+=("-SandboxIniPath=${SANDBOX_REL}")
     fi
     if [[ -n "$AF_EXTRA_ARGS" ]]; then
         # Whitespace-separated, no globbing, no quote processing.

@@ -36,6 +36,54 @@ let
     };
   };
 
+  # --- sandbox settings ------------------------------------------------------
+  sandbox = eval {
+    services.abiotic-factor = {
+      enable = true;
+      sandboxSettings = {
+        GameDifficulty = 2;
+        LootRespawnEnabled = true;
+        EnemySpawnRate = 1.5;
+        BonusPerkPoints = -2;
+        GameDificulty = 3; # typo on purpose: must warn, not fail
+      };
+    };
+  };
+  sandboxAllDefaults = eval {
+    services.abiotic-factor = { enable = true; sandboxSettings = { }; };
+  };
+  sandboxFromFile = eval {
+    services.abiotic-factor = { enable = true; sandboxSettingsFile = "/etc/af/SandboxSettings.ini"; };
+  };
+  sandboxBoth = eval {
+    services.abiotic-factor = {
+      enable = true;
+      sandboxSettings = { };
+      sandboxSettingsFile = "/etc/af/SandboxSettings.ini";
+    };
+  };
+  sandboxArgConflict = eval {
+    services.abiotic-factor = {
+      enable = true;
+      sandboxSettings = { };
+      extraArgs = [ "-sandboxinipath=Config/x.ini" ];
+    };
+  };
+  sandboxBadKey = eval {
+    services.abiotic-factor = { enable = true; sandboxSettings."Bad Key" = 1; };
+  };
+
+  failedAssertions = cfg: map (a: a.message) (lib.filter (a: !a.assertion) cfg.assertions);
+  failsWith = cfg: infix: lib.any (lib.hasInfix infix) (failedAssertions cfg);
+
+  iniText = cfg: cfg.services.abiotic-factor.internal.sandboxIniText;
+  iniLines = text: lib.filter (l: l != "") (lib.splitString "\n" text);
+  # Key=Value lines of the shipped example, i.e. the game's defaults.
+  exampleLines = lib.filter (l: builtins.match "[A-Za-z].*" l != null)
+    (lib.splitString "\n" (builtins.readFile ../../SandboxSettings.ini.example));
+
+  sandboxMountOf = cfg: lib.findFirst (v: lib.hasSuffix ":/config/SandboxSettings.ini:ro" v) null (c cfg).volumes;
+
   c = cfg: cfg.virtualisation.oci-containers.containers.abiotic-factor;
   unit = cfg: cfg.systemd.services.podman-abiotic-factor;
 
@@ -51,7 +99,7 @@ let
   tests = {
     # --- defaults ------------------------------------------------------------
     defaultImagePinned =
-      (c defaults).image == "ghcr.io/stark-cybertech/abiotic-factor-server:0.1.0";
+      (c defaults).image == "ghcr.io/stark-cybertech/abiotic-factor-server:0.2.0";
     defaultUser = (c defaults).user == "10000:10000";
     defaultHardening = lib.all (has (c defaults).extraOptions) hardening;
     defaultStop = has (c defaults).extraOptions "--stop-timeout=30";
@@ -115,6 +163,48 @@ let
       in lib.hasInfix "--env-file /run/agenix/af.env" s || lib.hasInfix "--env-file=/run/agenix/af.env" s;
     # No secret value can appear in the unit: only the file path does.
     customImageNotOverridden = (c custom).image == (c defaults).image;
+
+    # --- sandbox settings ----------------------------------------------------
+    defaultSandboxUnmanaged = iniText defaults == null && sandboxMountOf defaults == null;
+    defaultNoAssertionFails = failedAssertions defaults == [ ] && failedAssertions custom == [ ];
+    defaultNoWarnings = defaults.warnings == [ ];
+
+    sandboxEnv = (c sandbox).environment.AF_SANDBOX_INI == "/config/SandboxSettings.ini";
+    sandboxMountFromStore =
+      let m = sandboxMountOf sandbox;
+      in m != null && lib.hasPrefix builtins.storeDir m && lib.hasInfix "-SandboxSettings.ini:" m;
+    sandboxDataVolumeKept = lib.head (c sandbox).volumes == "/var/lib/abiotic-factor:/data";
+    sandboxHeaderFirst = lib.hasPrefix "[SandboxSettings]\n" (iniText sandbox);
+    sandboxValuesRendered = lib.all (l: builtins.elem l (iniLines (iniText sandbox))) [
+      "GameDifficulty=2"
+      "LootRespawnEnabled=True"
+      "EnemySpawnRate=1.5"
+      "BonusPerkPoints=-2"
+      "HardcoreMode=False" # untouched default is still written
+      "DamageToAlliesMultiplier=0.5"
+      "GameDificulty=3"
+    ];
+    sandboxOverridesDefault = !(builtins.elem "GameDifficulty=1" (iniLines (iniText sandbox)));
+    sandboxUnknownKeyWarns =
+      lib.any (w: lib.hasInfix "'GameDificulty' is not a known sandbox setting" w) sandbox.warnings
+      && lib.length sandbox.warnings == 1;
+    sandboxNoAssertionFails = failedAssertions sandbox == [ ];
+    sandboxInUnit = lib.hasInfix ":/config/SandboxSettings.ini:ro" (unit sandbox).script;
+
+    # The defaults rendered by Nix are exactly the shipped example's values.
+    sandboxDefaultsMatchExample =
+      lib.sort (a: b: a < b) (lib.tail (iniLines (iniText sandboxAllDefaults)))
+      == lib.sort (a: b: a < b) exampleLines;
+    sandboxExampleHas49Keys = lib.length exampleLines == 49;
+
+    sandboxFileMounted =
+      sandboxMountOf sandboxFromFile == "/etc/af/SandboxSettings.ini:/config/SandboxSettings.ini:ro"
+      && (c sandboxFromFile).environment.AF_SANDBOX_INI == "/config/SandboxSettings.ini"
+      && iniText sandboxFromFile == null;
+
+    sandboxBothRejected = failsWith sandboxBoth "not both";
+    sandboxArgConflictRejected = failsWith sandboxArgConflict "remove -SandboxIniPath= from extraArgs";
+    sandboxBadKeyRejected = failsWith sandboxBadKey "invalid key(s) Bad Key";
 
     # No password options exist at all.
     noPasswordOptions =

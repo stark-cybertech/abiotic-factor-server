@@ -131,21 +131,83 @@ public API; names are stable.
 | `AF_AUTO_UPDATE` | `true` | `autoUpdate` | Update the server from Steam on every start. |
 | `AF_VALIDATE_FILES` | `false` | `validateFiles` | Checksum every game file during the update (slow; use after a crash or disk problem). |
 | `AF_EXTRA_ARGS` | *(empty)* | `extraArgs` (list) | Extra [launch parameters](https://github.com/DFJacob/AbioticFactorDedicatedServer/wiki/Technical-%E2%80%90-Launch-Parameters), whitespace separated, e.g. `-PlatformLimited=PC`. No quoting. |
+| `AF_SANDBOX_INI` | *(empty: per-world file)* | `sandboxSettings` (attrs) or `sandboxSettingsFile` | Path **inside the container** of a managed `SandboxSettings.ini`, normally `/config/SandboxSettings.ini`. See [Sandbox settings](#sandbox-settings). |
 | `AF_DRY_RUN` | `false` | via `extraEnvironment` | Do everything except start the server, then exit. For testing. |
 
 NixOS-only options: `enable`, `image` (default: this flake's pinned release
 tag), `openFirewall` (default `false`), `environmentFile`, `dataDir`,
-`extraEnvironment`, `memoryMax` (Podman `--memory`, e.g. `"8g"`).
+`extraEnvironment`, `memoryMax` (Podman `--memory`, e.g. `"8g"`),
+`sandboxSettings`, `sandboxSettingsFile` (see below).
 
 Invalid values stop the container at start with a message listing every
 problem. Passwords are never printed: the launcher masks them in its own
 output **and** in the server log it forwards (the game logs its own
 command line).
 
-Sandbox settings (difficulty, loot respawn, …) live in
-`/data/server/AbioticFactor/Saved/SaveGames/Server/Worlds/<world>/SandboxSettings.ini`,
-see the [official list](https://github.com/DFJacob/AbioticFactorDedicatedServer/wiki/Technical-%E2%80%90-Sandbox-Options).
-Admins without a password go in `.../SaveGames/Server/Admin.ini`.
+Admins without a password go in
+`/data/server/AbioticFactor/Saved/SaveGames/Server/Admin.ini`.
+
+### Sandbox settings
+
+Difficulty, loot respawn, enemy and survival multipliers and so on are
+*sandbox settings*, kept in a `SandboxSettings.ini`. Every key, with its
+range, is in the
+[official list](https://github.com/DFJacob/AbioticFactorDedicatedServer/wiki/Technical-%E2%80%90-Sandbox-Options);
+[`SandboxSettings.ini.example`](SandboxSettings.ini.example) has all 49
+with their defaults. There are two ways to handle them:
+
+- **Unmanaged (default, `AF_SANDBOX_INI` empty).** The server uses the
+  world's own file,
+  `/data/server/AbioticFactor/Saved/SaveGames/Server/Worlds/<world>/SandboxSettings.ini`.
+  Edit it by hand while the server is stopped
+  ([runbook](docs/RUNBOOK.md#sandbox-settings)).
+- **Managed (`AF_SANDBOX_INI` set).** You keep the file next to your
+  config and mount it read-only. On every start the launcher checks it
+  (a `[SandboxSettings]` header and `Key=Value` lines; errors stop the
+  container with exit code 2), copies it to
+  `Saved/Config/Managed/SandboxSettings.ini` and starts the server with
+  `-SandboxIniPath=Config/Managed/SandboxSettings.ini`. Your file always
+  wins: changes made in-game are replaced at the next start. The world's
+  own file is left untouched, so unsetting `AF_SANDBOX_INI` goes back to it.
+
+Docker Compose:
+
+```sh
+cp SandboxSettings.ini.example SandboxSettings.ini   # then edit it
+# compose.yaml: uncomment  - ./SandboxSettings.ini:/config/SandboxSettings.ini:ro
+echo AF_SANDBOX_INI=/config/SandboxSettings.ini >> .env
+docker compose up -d                                  # restart after each edit
+```
+
+Create the file **before** starting: if a bind-mounted file is missing,
+Docker mounts an empty directory instead (the launcher detects this and
+says how to fix it). With `docker run`, add
+`-v "$PWD/SandboxSettings.ini:/config/SandboxSettings.ini:ro" -e AF_SANDBOX_INI=/config/SandboxSettings.ini`.
+The file must be readable by UID 10000 (`chmod 0644` is enough).
+
+NixOS:
+
+```nix
+services.abiotic-factor.sandboxSettings = {
+  GameDifficulty = 2;            # 1 Normal, 2 Hard, 3 Apocalyptic
+  LootRespawnEnabled = true;     # written as True
+  EnemySpawnRate = 1.5;
+  DayNightCycleSpeedMultiplier = 0.5;
+};
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `sandboxSettings` | `null` | `null` = unmanaged. An attribute set (even `{ }`) = managed: the game's defaults merged with your keys are rendered into a complete file in the Nix store and mounted read-only. Values: bool (`True`/`False`), int, float, or a one-line string. Unknown keys give an evaluation warning (catches typos) and are still passed on. |
+| `sandboxSettingsFile` | `null` | A complete hand-written `SandboxSettings.ini` instead. A Nix path (`./SandboxSettings.ini`) is copied to the store; a string path (`"/etc/abiotic-factor/SandboxSettings.ini"`) is mounted in place and must be readable by UID 10000. |
+
+Set only one of the two, and do not also pass `-SandboxIniPath=` in
+`extraArgs` / `AF_EXTRA_ARGS` (both are rejected). Changing
+`sandboxSettings` changes the container definition, so
+`nixos-rebuild switch` **restarts the server** (unsaved progress is lost,
+see [Stopping and saving](#stopping-and-saving)). With a string
+`sandboxSettingsFile`, edits take effect at the next
+`systemctl restart podman-abiotic-factor`.
 
 ## Data layout
 

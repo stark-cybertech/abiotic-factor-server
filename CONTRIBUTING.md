@@ -9,9 +9,11 @@
 |---|---|
 | `Dockerfile`, `launcher.sh` | The product |
 | `compose.yaml`, `.env.example` | Reference hardened deployment |
+| `SandboxSettings.ini.example` | All sandbox keys with the game's defaults (for `AF_SANDBOX_INI`) |
 | `tests/smoke.sh` | Smoke test (CI and local) |
 | `docs/HARDENING.md` | Every hardening decision and why. Update it with any change to flags. |
 | `nix/`, `flake.*` | Optional NixOS module (maintainer-owned) |
+| `nix/sandbox-defaults.nix` | The same defaults for `sandboxSettings`; `nix flake check` fails if it drifts from the example |
 
 ## Build
 
@@ -88,6 +90,9 @@ Put the result in `DEPOTDOWNLOADER_SHA256` in the `Dockerfile`.
 
 - `AF_*` variables are public API: never rename one; add new ones to the
   README table, `.env.example`, `compose.yaml` and `nix/module.nix` (1:1).
+- When the game adds or changes a sandbox setting, update
+  `SandboxSettings.ini.example` and `nix/sandbox-defaults.nix` together
+  (from the [official sample](https://github.com/DFJacob/AbioticFactorDedicatedServer/blob/main/SandboxSettings.ini)).
 - Game files must never end up in an image layer (CI checks it).
 - Nothing may need root at runtime. If a change seems to need a capability,
   a writable root filesystem or a root entrypoint, open an issue first.

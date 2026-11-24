@@ -101,6 +101,8 @@ same fixes.
 mkdir abiotic-factor && cd abiotic-factor
 curl -fsSLO https://raw.githubusercontent.com/stark-cybertech/abiotic-factor-server/main/compose.yaml
 curl -fsSL -o .env https://raw.githubusercontent.com/stark-cybertech/abiotic-factor-server/main/.env.example
+# optional, for managed sandbox settings (section 8):
+curl -fsSLO https://raw.githubusercontent.com/stark-cybertech/abiotic-factor-server/main/SandboxSettings.ini.example
 chmod 600 .env
 $EDITOR .env
 docker compose up -d
@@ -188,6 +190,7 @@ journalctl -fu podman-abiotic-factor
 | Data | `/var/lib/abiotic-factor` (created 10000:10000 by systemd-tmpfiles) |
 | Status | `sudo podman ps`, `sudo podman healthcheck run abiotic-factor` |
 | Extra launch parameters | `extraArgs = [ "-PlatformLimited=PC" ];` |
+| Sandbox settings | `sandboxSettings = { GameDifficulty = 2; };` (section 8) |
 
 ## 5. Where your saves are
 
@@ -204,6 +207,7 @@ Inside the container, everything writable is in `/data`:
 │           │   ├── Backups/             ← the game's own rotating save backups
 │           │   └── Admin.ini            ← admin list (players by Steam ID)
 │           ├── Config/WindowsServer/    ← engine settings (Settings.ini, GameUserSettings.ini)
+│           ├── Config/Managed/          ← installed copy of AF_SANDBOX_INI (replaced on every start)
 │           └── Logs/                    ← AbioticFactor.log (+ one backup per start)
 └── wine/                                ← Wine prefix (re-created if deleted)
 ```
@@ -335,11 +339,44 @@ such as `:0.1` (minor) or `:0.1.0` (exact).
 it when nobody is playing, ideally just after an autosave. It stops within
 a few seconds.
 
-**Sandbox settings** (difficulty, loot respawn, and so on): stop the server,
-edit `Saved/SaveGames/Server/Worlds/<world>/SandboxSettings.ini`, then start
-it again. The options are in the
-[official list](https://github.com/DFJacob/AbioticFactorDedicatedServer/wiki/Technical-%E2%80%90-Sandbox-Options).
-To edit files in a named volume, use a helper container:
+### Sandbox settings
+
+Difficulty, loot respawn and so on. Every key is in the
+[official list](https://github.com/DFJacob/AbioticFactorDedicatedServer/wiki/Technical-%E2%80%90-Sandbox-Options)
+and in `SandboxSettings.ini.example` (all 49, with defaults). Any change
+needs a restart, and **stopping loses unsaved progress** (see above).
+
+**Managed (recommended).** The file lives with your config and wins on
+every start; in-game sandbox changes are replaced.
+
+| | Compose | `docker run` | NixOS |
+|---|---|---|---|
+| Set up | `cp SandboxSettings.ini.example SandboxSettings.ini`, uncomment its volume in `compose.yaml`, add `AF_SANDBOX_INI=/config/SandboxSettings.ini` to `.env` | add `-v "$PWD/SandboxSettings.ini:/config/SandboxSettings.ini:ro" -e AF_SANDBOX_INI=/config/SandboxSettings.ini` | `sandboxSettings = { GameDifficulty = 2; ... };` |
+| Change a value | edit the file, `docker compose restart` | edit the file, `docker restart abiotic-factor` | edit config, `nixos-rebuild switch` (restarts) |
+| Go back to unmanaged | empty `AF_SANDBOX_INI`, `docker compose up -d` | recreate without the two flags | `sandboxSettings = null;` (the default) |
+
+The launcher logs `Sandbox settings: ... (sha256 ...)` on each start and
+passes `-SandboxIniPath=Config/Managed/SandboxSettings.ini`. If the file is
+missing, a directory, unreadable or malformed, the container exits with
+code 2 and says what is wrong.
+
+**Switching an existing world to managed:** start from the world's current
+file instead of the example, so nothing changes by surprise:
+
+```sh
+docker compose stop
+docker compose run --rm --no-deps --entrypoint cat server \
+  /data/server/AbioticFactor/Saved/SaveGames/Server/Worlds/Cascade/SandboxSettings.ini \
+  > SandboxSettings.ini
+```
+
+(Use your `AF_WORLD_SAVE_NAME` instead of `Cascade`. On NixOS, copy the
+values from `/var/lib/abiotic-factor/server/AbioticFactor/Saved/SaveGames/Server/Worlds/<world>/SandboxSettings.ini`
+into `sandboxSettings`, or point `sandboxSettingsFile` at a copy of it.)
+
+**Unmanaged.** With `AF_SANDBOX_INI` empty, stop the server, edit
+`Saved/SaveGames/Server/Worlds/<world>/SandboxSettings.ini`, then start it
+again. To edit files in a named volume, use a helper container:
 
 ```sh
 docker run --rm -it --user 10000:10000 -v abiotic-data:/data --entrypoint bash "$IMG"
@@ -364,6 +401,9 @@ published as `-p 7778:7778/udp -p 27016:27016/udp`).
 | Exits with **code 4** | `AF_AUTO_UPDATE=false`, but the server was never downloaded. Start once with `true`. |
 | Exits with **code 5** (`DepotDownloader failed`) | No outbound internet, Steam is down, or the disk is full. Check `df`, then retry. |
 | Exits with **code 6** | Wine prefix creation failed. Delete `/data/wine` and start again. |
+| Exits with **code 7** | The managed sandbox file could not be copied into `/data` (disk full?). |
+| `AF_SANDBOX_INI ... is a directory` | The host file for the bind mount did not exist, so Docker created a directory. Stop, delete that directory on the host, create the file, start again. |
+| Sandbox changes made in-game are gone | `AF_SANDBOX_INI` is set: the managed file is installed on every start. Put the change in the file instead. |
 | Not in the server browser | Wait a minute after `Session creation completed`. Check that **both** UDP ports are published with the same number on both sides, the host firewall, router port forwarding (CGNAT can't be forwarded), and the cloud provider's firewall. See the [README](../README.md#not-in-the-server-browser). |
 | `unhealthy` | The server isn't answering Steam queries on `AF_QUERY_PORT`. Look for a crash in the log, then restart. |
 | Restart loop after a game patch | Restart once more (to update), or start once with `AF_VALIDATE_FILES=true`. |

@@ -161,6 +161,45 @@ else bad "mask output: ${out}"; fi
 out="$(run_sh -v "$VOL:/data" "$IMAGE" -c 'test -f /data/wine/system.reg && stat -c %u:%g /data/wine')"
 [[ "$out" == "10000:10000" ]] && ok "prefix persisted in /data/wine, owned 10000" || bad "prefix: ${out}"
 
+echo "== managed sandbox settings (AF_SANDBOX_INI)"
+SB=/config/SandboxSettings.ini
+SB_COPY=/data/server/AbioticFactor/Saved/Config/Managed/SandboxSettings.ini
+sb() { printf '%b' "$2" > "$TMP/$1"; chmod 0644 "$TMP/$1"; }
+sb good.ini   '[SandboxSettings]\n; comment\nGameDifficulty=2\nLootRespawnEnabled=True\n'
+sb crlf.ini   '[SandboxSettings]\r\nGameDifficulty=3\r\n'
+sb nohdr.ini  'GameDifficulty=2\n'
+sb badline.ini '[SandboxSettings]\nGameDifficulty=2\nthis is not a setting\n'
+sb empty.ini  ''
+mkdir -p "$TMP/sbdir"
+
+expect "missing ini file explained"   2 "AF_SANDBOX_INI='/config/SandboxSettings.ini' does not exist" -- -e AF_SANDBOX_INI=$SB "$IMAGE"
+expect "ini directory explained"      2 'is a directory, not a file'  -- -v "$TMP/sbdir:$SB:ro" -e AF_SANDBOX_INI=$SB "$IMAGE"
+expect "relative ini path rejected"   2 'must be an absolute path'    -- -e AF_SANDBOX_INI=config/x.ini "$IMAGE"
+expect "empty ini rejected"           2 'is empty'                    -- -v "$TMP/empty.ini:$SB:ro" -e AF_SANDBOX_INI=$SB "$IMAGE"
+expect "ini without header rejected"  2 'no \[SandboxSettings\] header' -- -v "$TMP/nohdr.ini:$SB:ro" -e AF_SANDBOX_INI=$SB "$IMAGE"
+expect "malformed ini line rejected"  2 'line 3: not Key=Value'       -- -v "$TMP/badline.ini:$SB:ro" -e AF_SANDBOX_INI=$SB "$IMAGE"
+expect "-SandboxIniPath conflict rejected" 2 'AF_EXTRA_ARGS contains -SandboxIniPath=' -- \
+    -v "$TMP/good.ini:$SB:ro" -e AF_SANDBOX_INI=$SB -e AF_EXTRA_ARGS=-sandboxinipath=x.ini "$IMAGE"
+
+sbrun() { run -v "$VOL:/data" -v "$TMP/$1:$SB:ro" -e AF_SANDBOX_INI=$SB \
+              -e AF_AUTO_UPDATE=false -e AF_DRY_RUN=true "$IMAGE" 2>&1; }
+out="$(sbrun good.ini)" && rc=0 || rc=$?
+if [[ $rc -eq 0 ]] && grep -q -- '-SandboxIniPath=Config/Managed/SandboxSettings.ini' <<< "$out"; then
+    ok "valid ini adds -SandboxIniPath"
+else bad "valid ini (exit ${rc})"; tail -n 25 <<< "$out" | indent; fi
+out="$(run_sh -v "$VOL:/data" "$IMAGE" -c "cat $SB_COPY")"
+[[ "$out" == "$(cat "$TMP/good.ini")" ]] && ok "ini installed into Saved/Config/Managed" || bad "installed ini: ${out}"
+# The server may rewrite its copy; the mounted file must win on every start.
+run_sh -v "$VOL:/data" "$IMAGE" -c "echo GameDifficulty=1 > $SB_COPY"
+sbrun good.ini >/dev/null || true
+out="$(run_sh -v "$VOL:/data" "$IMAGE" -c "cat $SB_COPY")"
+[[ "$out" == "$(cat "$TMP/good.ini")" ]] && ok "installed ini replaced on every start" || bad "ini not restored: ${out}"
+out="$(sbrun crlf.ini)" && rc=0 || rc=$?
+[[ $rc -eq 0 ]] && ok "CRLF ini accepted" || { bad "CRLF ini (exit ${rc})"; tail -n 15 <<< "$out" | indent; }
+out="$(run -v "$VOL:/data" -e AF_AUTO_UPDATE=false -e AF_DRY_RUN=true "$IMAGE" 2>&1)" || true
+! grep -q -- '-SandboxIniPath' <<< "$out" && ok "no -SandboxIniPath when AF_SANDBOX_INI is unset" \
+    || bad "-SandboxIniPath passed without AF_SANDBOX_INI"
+
 if [[ "$ENGINE" == podman ]]; then
     echo "== rootless podman --userns=keep-id"
     out="$(run --userns=keep-id -v "$VOL:/data" -e AF_AUTO_UPDATE=false -e AF_DRY_RUN=true "$IMAGE" 2>&1)" && rc=0 || rc=$?

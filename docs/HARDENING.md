@@ -60,6 +60,7 @@ Podman's default OCI image format drops `HEALTHCHECK`: build locally with
 | Default seccomp / AppArmor profiles | kept | Wine works under them (tested). Never use `seccomp=unconfined`. |
 | `--userns=keep-id` (rootless Podman) | works | Tested with named volumes. `--userns=keep-id:uid=10000,gid=10000` makes a bind mount owned by your own user writable (tested). |
 | `--userns=auto` (NixOS module) | **not enabled** | Rootless Podman here: `not enough unused IDs in user namespace` with the default 65536 subuid range, even with `size=10001`. Rootful (the NixOS module) needs a `containers` entry in `/etc/subuid`/`/etc/subgid`, which NixOS does not create by default. The bigger problem is that the container's UID 10000 would map to a random host UID, so the `dataDir` created 10000:10000 by tmpfiles would not be writable without `:U` (a chown, which this project avoids) or an idmapped mount. Not tested rootful (needs root). |
+| Sandbox ini mount (`/config/SandboxSettings.ini:ro`) | optional | Only with `AF_SANDBOX_INI`. Read-only: the launcher copies it into `/data`, so the server can never write to your file and the root filesystem stays read-only. On NixOS the rendered file is in the Nix store (it holds no secrets). |
 | `--privileged`, `network_mode: host` | never | Not needed. Host networking would also expose every Wine helper socket. |
 | `--memory` | optional | NixOS `memoryMax`. Not set in compose by default (the right value depends on player count); add `mem_limit:` if you want one. |
 | `--pids-limit` | optional | Not set by default. Measured: 16 processes, 92 threads when idle. A limit such as `pids_limit: 512` is safe if you want one. |
@@ -130,6 +131,7 @@ Verified against the official wiki (revision `c99aecc`, 2026-10-27):
 | `-useperfthreads` | kept | "currently recommended" by the wiki. |
 | `-PORT`, `-QueryPort`, `-MaxServerPlayers`, `-SteamServerName`, `-WorldSaveName` | kept | From `AF_*`. Server names with spaces work (tested). |
 | `-ServerPassword`, `-AdminPassword` | only if set | Omitted when empty (no password / admin-by-password disabled). |
+| `-SandboxIniPath` | only with `AF_SANDBOX_INI` | Relative to `Saved/` per the Launch Parameters page; always `Config/Managed/SandboxSettings.ini`, the launcher's copy. Passing it in `AF_EXTRA_ARGS` as well is rejected. |
 | `-NoAsyncLoadingThread` | **dropped** | The Quickstart example uses it, but the Launch Parameters page says it is "not currently recommended after server community feedback". Add it via `AF_EXTRA_ARGS` if you want it. |
 | `-log`, `-newconsole` | **dropped** | They only open a console window; logs come from the file. |
 | `-tcp` | **dropped** | Not in the official docs (from community Linux guides). Tested: the server registers with Steam and EOS without it. |

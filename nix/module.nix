@@ -5,16 +5,64 @@
 # Passwords are NOT options: anything set as a Nix option ends up in the
 # world-readable Nix store. Put AF_SERVER_PASSWORD / AF_ADMIN_PASSWORD in
 # `environmentFile` instead (agenix / sops-nix secret paths work as-is).
-{ config, lib, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 
 let
   cfg = config.services.abiotic-factor;
-  inherit (lib) mkOption mkEnableOption mkIf types;
+  inherit (lib)
+    mkOption
+    mkEnableOption
+    mkIf
+    types
+    ;
 
   # Bump together with the release tag (Renovate does this).
-  defaultImage = "ghcr.io/stark-cybertech/abiotic-factor-server:0.1.0";
+  defaultImage = "ghcr.io/stark-cybertech/abiotic-factor-server:0.2.0";
 
   boolStr = b: if b then "true" else "false";
+
+  # --- sandbox settings ------------------------------------------------------
+  # Every key the game documents, with its default (nix/sandbox-defaults.nix).
+  sandboxDefaults = import ./sandbox-defaults.nix;
+  sandboxMount = "/config/SandboxSettings.ini";
+
+  sandboxValue =
+    v:
+    if builtins.isBool v then
+      (if v then "True" else "False")
+    # toJSON prints 1.5 as "1.5" (toString would print "1.500000").
+    else if builtins.isFloat v then
+      builtins.toJSON v
+    else
+      toString v;
+
+  # A complete file: defaults merged with the user's keys, so the result does
+  # not depend on how the server treats missing keys.
+  sandboxText =
+    if cfg.sandboxSettings == null then
+      null
+    else
+      "[SandboxSettings]\n"
+      + lib.concatStrings (
+        lib.mapAttrsToList (k: v: "${k}=${sandboxValue v}\n") (sandboxDefaults // cfg.sandboxSettings)
+      );
+
+  sandboxFile =
+    if cfg.sandboxSettingsFile != null then
+      cfg.sandboxSettingsFile
+    else if sandboxText != null then
+      pkgs.writeText "SandboxSettings.ini" sandboxText
+    else
+      null;
+
+  sandboxKeys = lib.attrNames (if cfg.sandboxSettings == null then { } else cfg.sandboxSettings);
+  unknownSandboxKeys = lib.filter (k: !(sandboxDefaults ? ${k})) sandboxKeys;
+  badSandboxKeys = lib.filter (k: builtins.match "[A-Za-z][A-Za-z0-9_]*" k == null) sandboxKeys;
 in
 {
   options.services.abiotic-factor = {
@@ -77,6 +125,60 @@ in
       description = "Extra server flags. Maps to AF_EXTRA_ARGS (joined with spaces).";
     };
 
+    sandboxSettings = mkOption {
+      type = types.nullOr (
+        types.attrsOf (
+          types.oneOf [
+            types.bool
+            types.int
+            types.float
+            (types.strMatching "[^\n\r]*")
+          ]
+        )
+      );
+      default = null;
+      example = {
+        GameDifficulty = 2;
+        LootRespawnEnabled = true;
+        EnemySpawnRate = 1.5;
+        DayNightCycleSpeedMultiplier = 0.5;
+      };
+      description = ''
+        World sandbox settings (SandboxSettings.ini), see
+        https://github.com/DFJacob/AbioticFactorDedicatedServer/wiki/Technical-%E2%80%90-Sandbox-Options
+        for every key. `null` (the default) leaves the per-world file in the
+        save folder alone. An attribute set (even `{ }`) makes the file
+        managed: the game's defaults merged with these keys are rendered into
+        the Nix store, mounted read-only and installed by the launcher on
+        every start (AF_SANDBOX_INI), so changes made in-game are replaced.
+        Booleans are written True/False. Unknown keys produce a warning.
+        Changing this restarts the server on the next `nixos-rebuild switch`.
+      '';
+    };
+
+    sandboxSettingsFile = mkOption {
+      type = types.nullOr types.path;
+      default = null;
+      example = "/etc/abiotic-factor/SandboxSettings.ini";
+      description = ''
+        A complete SandboxSettings.ini to use instead of `sandboxSettings`.
+        It is mounted read-only and must be readable by UID 10000. A Nix
+        path literal (`./SandboxSettings.ini`) is copied into the store; a
+        string path is used in place. Changing its contents takes effect on
+        the next restart of the service.
+      '';
+    };
+
+    # Read-only view of the rendered file, for nix/tests/eval.nix.
+    internal.sandboxIniText = mkOption {
+      type = types.nullOr types.str;
+      default = sandboxText;
+      defaultText = lib.literalMD "rendered from `sandboxSettings`";
+      internal = true;
+      readOnly = true;
+      description = "Rendered SandboxSettings.ini from sandboxSettings (null when not used).";
+    };
+
     openFirewall = mkOption {
       type = types.bool;
       default = false;
@@ -121,10 +223,30 @@ in
         message = "services.abiotic-factor.ports.game and ports.query must differ.";
       }
       {
-        assertion = !(cfg.extraEnvironment ? AF_SERVER_PASSWORD || cfg.extraEnvironment ? AF_ADMIN_PASSWORD);
+        assertion =
+          !(cfg.extraEnvironment ? AF_SERVER_PASSWORD || cfg.extraEnvironment ? AF_ADMIN_PASSWORD);
         message = "services.abiotic-factor: do not put passwords in extraEnvironment (it lands in the Nix store); use environmentFile.";
       }
+      {
+        assertion = cfg.sandboxSettings == null || cfg.sandboxSettingsFile == null;
+        message = "services.abiotic-factor: set sandboxSettings or sandboxSettingsFile, not both.";
+      }
+      {
+        assertion =
+          sandboxFile == null
+          || !(lib.any (a: lib.hasPrefix "-sandboxinipath=" (lib.toLower a)) cfg.extraArgs);
+        message = "services.abiotic-factor: remove -SandboxIniPath= from extraArgs; sandboxSettings/sandboxSettingsFile set it.";
+      }
+      {
+        assertion = badSandboxKeys == [ ];
+        message = "services.abiotic-factor.sandboxSettings: invalid key(s) ${lib.concatStringsSep ", " badSandboxKeys} (letters, digits and '_', starting with a letter).";
+      }
     ];
+
+    warnings = map (
+      k:
+      "services.abiotic-factor.sandboxSettings: '${k}' is not a known sandbox setting (typo?). It is passed to the server anyway."
+    ) unknownSandboxKeys;
 
     systemd.tmpfiles.settings."10-abiotic-factor".${cfg.dataDir}.d = {
       user = "10000";
@@ -146,13 +268,20 @@ in
         AF_AUTO_UPDATE = boolStr cfg.autoUpdate;
         AF_VALIDATE_FILES = boolStr cfg.validateFiles;
         AF_EXTRA_ARGS = lib.concatStringsSep " " cfg.extraArgs;
-      } // cfg.extraEnvironment;
+      }
+      // lib.optionalAttrs (sandboxFile != null) {
+        AF_SANDBOX_INI = sandboxMount;
+      }
+      // cfg.extraEnvironment;
       environmentFiles = lib.optional (cfg.environmentFile != null) cfg.environmentFile;
       ports = [
         "${toString cfg.ports.game}:${toString cfg.ports.game}/udp"
         "${toString cfg.ports.query}:${toString cfg.ports.query}/udp"
       ];
-      volumes = [ "${cfg.dataDir}:/data" ];
+      volumes = [
+        "${cfg.dataDir}:/data"
+      ]
+      ++ lib.optional (sandboxFile != null) "${sandboxFile}:${sandboxMount}:ro";
       extraOptions = [
         "--read-only"
         "--tmpfs=/tmp"
@@ -161,9 +290,13 @@ in
         # Same as compose's stop_grace_period. No stop signal saves the
         # world (see docs/HARDENING.md); the server exits within ~3 s.
         "--stop-timeout=30"
-      ] ++ lib.optional (cfg.memoryMax != null) "--memory=${cfg.memoryMax}";
+      ]
+      ++ lib.optional (cfg.memoryMax != null) "--memory=${cfg.memoryMax}";
     };
 
-    networking.firewall.allowedUDPPorts = mkIf cfg.openFirewall [ cfg.ports.game cfg.ports.query ];
+    networking.firewall.allowedUDPPorts = mkIf cfg.openFirewall [
+      cfg.ports.game
+      cfg.ports.query
+    ];
   };
 }
