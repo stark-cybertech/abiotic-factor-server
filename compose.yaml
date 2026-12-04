@@ -27,6 +27,11 @@ services:
       AF_VALIDATE_FILES: ${AF_VALIDATE_FILES:-false}
       AF_EXTRA_ARGS: ${AF_EXTRA_ARGS:-}
       AF_SANDBOX_INI: ${AF_SANDBOX_INI:-}
+      AF_MODS: ${AF_MODS:-}
+      AF_MODIO_TOKEN: ${AF_MODIO_TOKEN:-}
+      AF_MODS_BACKUP: ${AF_MODS_BACKUP:-true}
+      AF_MOD_INSTALL_TIMEOUT: ${AF_MOD_INSTALL_TIMEOUT:-}
+      AF_MODS_OVERRIDE_WARNINGS: ${AF_MODS_OVERRIDE_WARNINGS:-false}
 
     # Host port must equal container port: Steam advertises the port the
     # server listens on.

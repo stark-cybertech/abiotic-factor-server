@@ -73,6 +73,36 @@ let
     services.abiotic-factor = { enable = true; sandboxSettings."Bad Key" = 1; };
   };
 
+  # --- mods ------------------------------------------------------------------
+  modded = eval {
+    services.abiotic-factor = {
+      enable = true;
+      mods = [ 6472275 6472552 ];
+      modInstallTimeout = 600;
+      overrideModWarnings = true;
+      modsBackup = false;
+      extraArgs = [ "-PlatformLimited=PC" ];
+    };
+  };
+  modsNoBackupOnly = eval {
+    services.abiotic-factor = { enable = true; modsBackup = false; };
+  };
+  modsDuplicate = eval {
+    services.abiotic-factor = { enable = true; mods = [ 1 2 1 ]; };
+  };
+  modsTokenInEnv = eval {
+    services.abiotic-factor = { enable = true; extraEnvironment.AF_MODIO_TOKEN = "x"; };
+  };
+  modsTokenInArgs = eval {
+    services.abiotic-factor = { enable = true; extraArgs = [ "-ModioToken=x" ]; };
+  };
+  modsArgConflict = eval {
+    services.abiotic-factor = { enable = true; mods = [ 1 ]; extraArgs = [ "-mods=2" ]; };
+  };
+  modsArgNoConflictWithoutMods = eval {
+    services.abiotic-factor = { enable = true; extraArgs = [ "-Mods=2" ]; };
+  };
+
   failedAssertions = cfg: map (a: a.message) (lib.filter (a: !a.assertion) cfg.assertions);
   failsWith = cfg: infix: lib.any (lib.hasInfix infix) (failedAssertions cfg);
 
@@ -99,7 +129,7 @@ let
   tests = {
     # --- defaults ------------------------------------------------------------
     defaultImagePinned =
-      (c defaults).image == "ghcr.io/stark-cybertech/abiotic-factor-server:0.2.0";
+      (c defaults).image == "ghcr.io/stark-cybertech/abiotic-factor-server:0.3.0";
     defaultUser = (c defaults).user == "10000:10000";
     defaultHardening = lib.all (has (c defaults).extraOptions) hardening;
     defaultStop = has (c defaults).extraOptions "--stop-timeout=30";
@@ -206,10 +236,32 @@ let
     sandboxArgConflictRejected = failsWith sandboxArgConflict "remove -SandboxIniPath= from extraArgs";
     sandboxBadKeyRejected = failsWith sandboxBadKey "invalid key(s) Bad Key";
 
-    # No password options exist at all.
+    # --- mods ----------------------------------------------------------------
+    defaultNoModEnv = !(lib.any (lib.hasPrefix "AF_MOD") (lib.attrNames (c defaults).environment));
+    modsEnv =
+      let e = (c modded).environment;
+      in e.AF_MODS == "6472275;6472552"
+        && e.AF_MOD_INSTALL_TIMEOUT == "600"
+        && e.AF_MODS_OVERRIDE_WARNINGS == "true"
+        && e.AF_MODS_BACKUP == "false"
+        && e.AF_EXTRA_ARGS == "-PlatformLimited=PC"
+        && !(e ? AF_MODIO_TOKEN);
+    modsNoAssertionFails = failedAssertions modded == [ ] && modded.warnings == [ ];
+    # Backup off must reach the launcher even with no mods (removing every
+    # mod is a change); nothing else appears.
+    modsBackupOffWithoutMods =
+      let e = (c modsNoBackupOnly).environment;
+      in e.AF_MODS_BACKUP == "false" && !(e ? AF_MODS);
+    modsDuplicateRejected = failsWith modsDuplicate "duplicate mod ID(s) 1";
+    modsTokenInEnvRejected = failsWith modsTokenInEnv "do not put AF_MODIO_TOKEN in extraEnvironment";
+    modsTokenInArgsRejected = failsWith modsTokenInArgs "remove -ModioToken= from extraArgs";
+    modsArgConflictRejected = failsWith modsArgConflict "the mods options set them";
+    modsArgsAllowedWithoutMods = failedAssertions modsArgNoConflictWithoutMods == [ ];
+
+    # No password or token options exist at all.
     noPasswordOptions =
       let names = lib.attrNames (eval { }).services.abiotic-factor;
-      in !(lib.any (n: lib.hasInfix "assword" n) names);
+      in !(lib.any (n: lib.hasInfix "assword" n || lib.hasInfix "oken" n) names);
   };
 
   failed = lib.attrNames (lib.filterAttrs (_: ok: !ok) tests);

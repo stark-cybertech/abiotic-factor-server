@@ -27,7 +27,12 @@ pass=0; fail=0
 ok()   { printf '  ok    %s\n' "$1"; pass=$((pass + 1)); }
 bad()  { printf '  FAIL  %s\n' "$1"; fail=$((fail + 1)); }
 indent() { while IFS= read -r l; do printf '        | %s\n' "$l"; done; }
-cleanup() { "$ENGINE" volume rm -f "$VOL" >/dev/null 2>&1 || true; rm -rf "${TMP:-}"; }
+CTR="af-smoke-$$"
+cleanup() {
+    "$ENGINE" rm -f "$CTR" >/dev/null 2>&1 || true
+    "$ENGINE" volume rm -f "$VOL" >/dev/null 2>&1 || true
+    rm -rf "${TMP:-}"
+}
 trap cleanup EXIT
 TMP="$(mktemp -d)"
 
@@ -149,12 +154,14 @@ if grep -q -- '-ServerPassword=\*\*\*\*\*\*\*\*' <<< "$out" && grep -q -- '-Admi
    && ! grep -q SENTINEL <<< "$out"; then ok "passwords masked in logs"
 else bad "password masking"; fi
 
-# The game logs its own command line, passwords included; the launcher
-# masks everything it forwards. Glob/regex characters must match literally.
-out="$(printf 'LogInit: Command Line: -ServerPassword=p*[a]s.s -AdminPassword=adm-p*[a]s.s\nplain p line\n' \
+# The game logs its own command line, passwords and mod.io token included;
+# the launcher masks everything it forwards. Glob/regex characters must
+# match literally, and a secret containing another is masked whole.
+out="$(printf 'LogInit: Command Line: -ServerPassword=p*[a]s.s -AdminPassword=adm-p*[a]s.s -ModioToken=eyJ.tok-p*[a]s.s\nplain p line\n' \
        | run -i --entrypoint /usr/local/bin/launcher.sh \
-           -e 'AF_SERVER_PASSWORD=p*[a]s.s' -e 'AF_ADMIN_PASSWORD=adm-p*[a]s.s' "$IMAGE" mask)"
-if [[ "$out" == $'LogInit: Command Line: -ServerPassword=******** -AdminPassword=********\nplain p line' ]]; then
+           -e 'AF_SERVER_PASSWORD=p*[a]s.s' -e 'AF_ADMIN_PASSWORD=adm-p*[a]s.s' \
+           -e 'AF_MODIO_TOKEN=eyJ.tok-p*[a]s.s' "$IMAGE" mask)"
+if [[ "$out" == $'LogInit: Command Line: -ServerPassword=******** -AdminPassword=******** -ModioToken=********\nplain p line' ]]; then
     ok "forwarded server output is masked (literal match)"
 else bad "mask output: ${out}"; fi
 
@@ -199,6 +206,109 @@ out="$(sbrun crlf.ini)" && rc=0 || rc=$?
 out="$(run -v "$VOL:/data" -e AF_AUTO_UPDATE=false -e AF_DRY_RUN=true "$IMAGE" 2>&1)" || true
 ! grep -q -- '-SandboxIniPath' <<< "$out" && ok "no -SandboxIniPath when AF_SANDBOX_INI is unset" \
     || bad "-SandboxIniPath passed without AF_SANDBOX_INI"
+
+echo "== mods (AF_MODS, AF_MODIO_TOKEN, ...)"
+expect "non-numeric mod ID rejected"  2 "AF_MODS: 'abc' is not a mod.io mod ID" -- -e 'AF_MODS=123;abc' "$IMAGE"
+expect "-ModioToken in AF_EXTRA_ARGS rejected" 2 'AF_EXTRA_ARGS contains -ModioToken=; use AF_MODIO_TOKEN' -- \
+    -e AF_EXTRA_ARGS=-modiotoken=x "$IMAGE"
+expect "-Mods in AF_EXTRA_ARGS with AF_MODS rejected" 2 'AF_EXTRA_ARGS contains -mods while AF_MODS is set' -- \
+    -e AF_MODS=1 -e AF_EXTRA_ARGS=-Mods=2 "$IMAGE"
+expect "AF_MOD_INSTALL_TIMEOUT=10 rejected" 2 "AF_MOD_INSTALL_TIMEOUT='10' must be a number of seconds from 60 to 7200" -- \
+    -e AF_MOD_INSTALL_TIMEOUT=10 "$IMAGE"
+expect "AF_MODS_OVERRIDE_WARNINGS=yes rejected" 2 "AF_MODS_OVERRIDE_WARNINGS='yes' must be 'true' or 'false'" -- \
+    -e AF_MODS_OVERRIDE_WARNINGS=yes "$IMAGE"
+expect "AF_MODS_BACKUP=no rejected" 2 "AF_MODS_BACKUP='no' must be 'true' or 'false'" -- -e AF_MODS_BACKUP=no "$IMAGE"
+out="$(run -e 'AF_MODIO_TOKEN=tok en-SENTINEL' "$IMAGE" 2>&1 || true)"
+if grep -q 'AF_MODIO_TOKEN must not contain spaces' <<< "$out" && ! grep -q SENTINEL <<< "$out"; then
+    ok "bad token rejected without echoing it"
+else bad "token validation: ${out}"; fi
+
+dry() { run -v "$VOL:/data" -e AF_AUTO_UPDATE=false -e AF_DRY_RUN=true "$@" "$IMAGE" 2>&1; }
+out="$(dry -e 'AF_MODS=6472275, 6472552 6472275;007' -e AF_MODIO_TOKEN=eyJ.tok-SENTINEL3 \
+           -e AF_MOD_INSTALL_TIMEOUT=600 -e AF_MODS_OVERRIDE_WARNINGS=true)" && rc=0 || rc=$?
+if [[ $rc -eq 0 ]] && grep -qF -- '-Mods=6472275;6472552;7 -ModioToken=******** -ModsDir=C:\modio -ModInstallTimeout=600 -OverrideModWarnings' <<< "$out"; then
+    ok "mod flags built (IDs normalized and deduplicated)"
+else bad "mod flags (exit ${rc})"; tail -n 25 <<< "$out" | indent; fi
+! grep -q SENTINEL <<< "$out" && ok "token masked in the launcher's output" || bad "token leaked"
+out="$(dry -e AF_MODS=6472275)"
+if grep -qF -- '-Mods=6472275' <<< "$out" && ! grep -qE -- '-ModioToken|-ModsDir' <<< "$out" \
+   && grep -q 'AF_MODIO_TOKEN is not set: mods that your mods depend on are NOT downloaded' <<< "$out"; then
+    ok "no token: -Mods only, dependency warning"
+else bad "mods without token"; tail -n 25 <<< "$out" | indent; fi
+out="$(dry -e AF_MODIO_TOKEN=eyJ.tok)"
+if ! grep -qE -- '-Mods=|-ModioToken' <<< "$out" && grep -q 'AF_MODIO_TOKEN is set but AF_MODS is empty' <<< "$out"; then
+    ok "token without mods: warning, no mod flags"
+else bad "token without mods"; tail -n 25 <<< "$out" | indent; fi
+
+echo "== mod-change world backups (AF_MODS_BACKUP)"
+WORLD=/data/server/AbioticFactor/Saved/SaveGames/Server/Worlds/Cascade
+run_sh -v "$VOL:/data" "$IMAGE" -c "mkdir -p $WORLD && echo world-v1 > $WORLD/world.sav"
+nbak() { run_sh -v "$VOL:/data" "$IMAGE" -c 'ls -d /data/backups/mod-changes/Cascade/*Z 2>/dev/null | wc -l'; }
+dry -e AF_MODS= >/dev/null    # baseline: no mods
+base="$(nbak)"
+out="$(dry -e AF_MODS=1)"
+if [[ "$(nbak)" == $((base + 1)) ]] && grep -q 'Mod list changed for world .Cascade. (before: none; now: 1)' <<< "$out"; then
+    ok "adding a mod backs up the world (on by default)"
+else bad "backup on add (count $(nbak), base ${base})"; tail -n 15 <<< "$out" | indent; fi
+out="$(run_sh -v "$VOL:/data" "$IMAGE" -c 'd=$(ls -d /data/backups/mod-changes/Cascade/*Z | tail -1); cat "$d/Cascade/world.sav" "$d/MODS.txt"')"
+[[ "$out" == $'world-v1\nworld=Cascade\nmods_before=\nmods_after=1' ]] && ok "backup holds the world and the mod lists" || bad "backup content: ${out}"
+dry -e AF_MODS=1 >/dev/null
+[[ "$(nbak)" == $((base + 1)) ]] && ok "same mod list: no new backup" || bad "unexpected backup (count $(nbak))"
+dry -e 'AF_MODS=1;2' >/dev/null; dry -e 'AF_MODS=2,1' >/dev/null
+[[ "$(nbak)" == $((base + 2)) ]] && ok "changed list backs up; order alone does not" || bad "change/order (count $(nbak))"
+out="$(dry -e AF_MODS=3 -e AF_MODS_BACKUP=false)"
+if [[ "$(nbak)" == $((base + 2)) ]] && grep -q 'AF_MODS_BACKUP=false: no backup taken' <<< "$out"; then
+    ok "AF_MODS_BACKUP=false: no backup, warning"
+else bad "backup disabled (count $(nbak))"; fi
+dry -e AF_MODS= >/dev/null
+[[ "$(nbak)" == $((base + 3)) ]] && ok "removing all mods backs up" || bad "backup on removal (count $(nbak))"
+for m in 10 11 12 13; do dry -e AF_MODS=$m >/dev/null; done
+[[ "$(nbak)" == 5 ]] && ok "only the newest 5 backups are kept" || bad "retention (count $(nbak))"
+
+echo "== mod log watcher and healthcheck"
+out="$(printf 'LogAbiotic: Error: Failed to install and initialize mods, the server cannot start.  Dedicated Server will shut down in 5 minutes.\n' \
+       | run -i --entrypoint /usr/local/bin/launcher.sh "$IMAGE" watch 2>&1)" && rc=0 || rc=$?
+[[ $rc -eq 8 ]] && grep -q 'the server refused to start because a mod' <<< "$out" \
+    && ok "refused mod set detected" || bad "watch (exit ${rc}): ${out}"
+out="$(run_sh "$IMAGE" -c 'echo mods > /tmp/af-launcher.state; /usr/local/bin/launcher.sh healthcheck; echo "rc=$?"
+                           touch -d @0 /tmp/af-launcher.state; /usr/local/bin/launcher.sh healthcheck; echo "rc=$?"' 2>&1)"
+if [[ "$(head -n 1 <<< "$out")" == rc=0 ]] && grep -q 'rc=1$' <<< "$out"; then
+    ok "healthcheck: healthy while mods install, queries the server after the timeout"
+else bad "mods healthcheck: ${out}"; fi
+
+# End to end with a stub `wine` (mounted over /usr/local/bin/wine, which
+# PATH finds before /usr/bin/wine): it writes log lines like the real game.
+cat > "$TMP/wine" <<'STUB'
+#!/bin/bash
+log=/data/server/AbioticFactor/Saved/Logs/AbioticFactor.log
+sleep 2
+{ echo "LogInit: Command Line: ${*:2}"
+  echo "LogAbiotic: Display: Waiting for mods to finish installing"; } >> "$log"
+if [[ "${STUB_MODS:-ready}" == ready ]]; then
+    echo "LogAbiotic: Display: Server mods ready, 2 mounted." >> "$log"; exec sleep 120
+fi
+echo "LogAbiotic: Error: Failed to install and initialize mods, the server cannot start.  Dedicated Server will shut down in 5 minutes." >> "$log"
+exec sleep 300
+STUB
+chmod 0755 "$TMP/wine"
+stub=(-v "$TMP/wine:/usr/local/bin/wine:ro" -v "$VOL:/data" -e AF_AUTO_UPDATE=false
+      -e AF_MODS=1 -e AF_MODIO_TOKEN=eyJ.tok-SENTINEL4)
+"$ENGINE" run -d --name "$CTR" "${HARDEN[@]}" "${stub[@]}" "$IMAGE" >/dev/null
+for _ in $(seq 30); do "$ENGINE" logs "$CTR" 2>&1 | grep -q 'Server mods ready' && break; sleep 1; done
+sleep 1
+out="$("$ENGINE" logs "$CTR" 2>&1)"
+st="$("$ENGINE" exec "$CTR" cat /tmp/af-launcher.state 2>&1 || true)"
+[[ "$st" == server ]] && ok "state moves from mods to server on 'Server mods ready'" || bad "state after mods ready: ${st}"
+if grep -qF -- 'LogInit: Command Line: ' <<< "$out" && grep -qF -- '-ModioToken=******** -ModsDir=C:\modio' <<< "$(grep LogInit <<< "$out")" \
+   && ! grep -q SENTINEL <<< "$out"; then
+    ok "token masked in the server's own logged command line"
+else bad "server log masking"; tail -n 15 <<< "$out" | indent; fi
+"$ENGINE" rm -f "$CTR" >/dev/null 2>&1
+start=$SECONDS
+out="$(timeout 120 "$ENGINE" run --rm "${HARDEN[@]}" "${stub[@]}" -e STUB_MODS=fail "$IMAGE" 2>&1)" && rc=0 || rc=$?
+if (( rc != 0 && SECONDS - start < 60 )) && grep -q 'the server refused to start because a mod' <<< "$out"; then
+    ok "refused mod set stops the container at once (exit ${rc}, $(( SECONDS - start )) s)"
+else bad "refused mod set (exit ${rc}, $(( SECONDS - start )) s)"; tail -n 15 <<< "$out" | indent; fi
 
 if [[ "$ENGINE" == podman ]]; then
     echo "== rootless podman --userns=keep-id"

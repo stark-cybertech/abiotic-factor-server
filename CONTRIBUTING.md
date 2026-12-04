@@ -96,7 +96,8 @@ Put the result in `DEPOTDOWNLOADER_SHA256` in the `Dockerfile`.
 - Game files must never end up in an image layer (CI checks it).
 - Nothing may need root at runtime. If a change seems to need a capability,
   a writable root filesystem or a root entrypoint, open an issue first.
-- The launcher must never print a password. Run new output through `mask`.
+- The launcher must never print a password or the mod.io token. Run new
+  output through `mask`; add new secrets to `mask()`.
 - Commit messages: imperative, explain *why*.
 
 ## Releasing (maintainers)
@@ -128,11 +129,37 @@ No registry credentials are stored: the job logs in with the workflow's own
 4. Install the Renovate GitHub app on the repository (optional, for the
    automatic updates).
 
+### Manual check: mods (before a release that touches the launcher)
+
+CI has no game files and no mod.io account, so the mod path is checked by
+hand with the real server. No ports need to be published. Use a mod.io
+token with the read scope on a throwaway account, in an env file that is
+never committed (`AF_MODIO_TOKEN=...`, mode 0600).
+
+```sh
+mkdir -p /tmp/af-data
+run() { podman run --rm --name af-mods --read-only --tmpfs /tmp --cap-drop=ALL \
+  --security-opt=no-new-privileges --userns=keep-id:uid=10000,gid=10000 \
+  -v /tmp/af-data:/data "$@" abiotic-factor-server:dev; }
+
+# 1. No token, a small mod without dependencies (6496488, "Faster Trams"):
+run -e AF_MODS=6496488            # expect: Server mods ready, 1 mounted.
+# 2. Token, a mod with a dependency it does not list (6488335 needs 6515623):
+run --env-file modio.env -e AF_MODS=6488335
+#    expect: "depends on 6515623, adding it", "Server mods ready, 2 mounted.",
+#    mods under /tmp/af-data/wine/drive_c/modio/13105/mods/
+# 3. A bad mod ID:
+run -e AF_MODS=1                  # expect the launcher's "refused to start" error within seconds
+```
+
+In every run, `grep -c <first 20 characters of the token>` on the output
+must be 0. Stop runs 1 and 2 with Ctrl-C once the session is created.
+
 ### Each release
 
 ```sh
-git tag -a v0.1.0 -m "v0.1.0"
-git push origin v0.1.0
+git tag -a v0.3.0 -m "v0.3.0"
+git push origin v0.3.0
 ```
 
 Watch the `image` workflow; the `push` job runs after `build-test`
@@ -146,11 +173,11 @@ passes. Then:
 - Check that it pulls without logging in:
   ```sh
   docker logout ghcr.io
-  docker pull ghcr.io/stark-cybertech/abiotic-factor-server:0.1.0
+  docker pull ghcr.io/stark-cybertech/abiotic-factor-server:0.3.0
   docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' \
-    ghcr.io/stark-cybertech/abiotic-factor-server:0.1.0     # -> 0.1.0
+    ghcr.io/stark-cybertech/abiotic-factor-server:0.3.0     # -> 0.3.0
   ```
-- The NixOS module's `defaultImage` names a tag (currently `0.1.0`), and
+- The NixOS module's `defaultImage` names a tag (currently `0.3.0`), and
   that tag only exists after this release. For later releases, Renovate
   opens a PR to bump it; merge it so flake users get the new image.
 

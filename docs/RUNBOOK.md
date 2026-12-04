@@ -209,13 +209,17 @@ Inside the container, everything writable is in `/data`:
 │           ├── Config/WindowsServer/    ← engine settings (Settings.ini, GameUserSettings.ini)
 │           ├── Config/Managed/          ← installed copy of AF_SANDBOX_INI (replaced on every start)
 │           └── Logs/                    ← AbioticFactor.log (+ one backup per start)
-└── wine/                                ← Wine prefix (re-created if deleted)
+├── wine/                                ← Wine prefix (re-created if deleted)
+│   └── drive_c/modio/                   ← downloaded mods (fetched again on every start)
+├── backups/mod-changes/<world>/<time>/  ← world copies taken when the mod list changed
+└── .af-mods/<world>.list                ← the mod list last started with
 ```
 
 `Worlds/` and `Backups/` appear once the server has saved for the first time.
 
-**Only `Saved/` matters.** You can always delete and re-download
-`server/` (everything except `Saved/`) and `wine/`.
+**Only `Saved/` matters** (plus `backups/` if you want to keep the
+mod-change copies). You can always delete and re-download `server/`
+(everything except `Saved/`) and `wine/`.
 
 Where that is on the host:
 
@@ -230,8 +234,8 @@ Where that is on the host:
 To find the path of any volume:
 `docker volume inspect abiotic-data --format '{{ .Mountpoint }}'`
 
-> **The log file contains your passwords.** The game writes its own command
-> line, passwords included, to `Saved/Logs/AbioticFactor.log`. Container
+> **The log file contains your passwords and mod.io token.** The game writes
+> its own command line, secrets included, to `Saved/Logs/AbioticFactor.log`. Container
 > logs (`docker logs`, `journalctl`) are masked, but the file in the volume
 > is not. Keep backups private.
 
@@ -385,6 +389,56 @@ docker run --rm -it --user 10000:10000 -v abiotic-data:/data --entrypoint bash "
 That image has no editor. Use `cat > file <<'EOF'`, or edit on the host
 path from section 5.
 
+### Mods
+
+Mods are listed by mod.io ID in `AF_MODS` (NixOS: `mods`); see the
+[README](../README.md#mods) for the settings and how to get a token.
+
+**Adding or removing mods.** Stop the server when nobody is playing,
+change the list, start it. The launcher first copies the world to
+`/data/backups/mod-changes/<world>/<time>/` (unless
+`AF_MODS_BACKUP=false`) and logs `Mod list changed for world ...`. Then
+the server downloads the mods (`Waiting for mods to finish installing`)
+and logs `Server mods ready, N mounted.` before players can join. Players
+are offered the mods when they join.
+
+**Removing a mod deletes its items and buildings from the world.** If
+that was a mistake, stop the server, put the mod back in the list, and
+restore the copy taken before the change:
+
+```sh
+docker stop abiotic-factor
+docker run --rm --user 10000:10000 -v abiotic-data:/data --entrypoint bash "$IMG" -c '
+  ls /data/backups/mod-changes/Cascade/                     # pick a time, read its MODS.txt
+  b=/data/backups/mod-changes/Cascade/<time>
+  w=/data/server/AbioticFactor/Saved/SaveGames/Server/Worlds/Cascade
+  rm -rf "$w" && cp -a "$b/Cascade" "$w"'
+docker start abiotic-factor
+```
+
+Restore with the mod list named in that backup's `mods_before=` line.
+
+**Updates.** Every start downloads the newest version of every mod; you
+cannot pin one. After a **game** update, mods that were not updated for
+it may fail. The server then refuses to start, and the launcher stops it
+with `the server refused to start because a mod could not be installed
+or loaded`. Your options:
+
+1. Wait for the mod's author to update it, then restart.
+2. Remove that mod from the list (its content leaves the world; the
+   backup above is taken first).
+3. Set `AF_MODS_OVERRIDE_WARNINGS=true` to start with the mods that did
+   load. Content of the missing mod may be lost from the world when it
+   saves.
+
+With `restart: unless-stopped` (or on NixOS) a refused mod set restarts
+the container over and over, downloading the mods each time; stop it
+until you have chosen.
+
+**The mod.io token expires after a year.** Create a new one and replace
+`AF_MODIO_TOKEN`. Without a valid token, the mods that your mods depend
+on are not found, and the server refuses to start.
+
 **Admins:** set `AF_ADMIN_PASSWORD`, or add Steam IDs to
 `Saved/SaveGames/Server/Admin.ini`.
 
@@ -402,12 +456,15 @@ published as `-p 7778:7778/udp -p 27016:27016/udp`).
 | Exits with **code 5** (`DepotDownloader failed`) | No outbound internet, Steam is down, or the disk is full. Check `df`, then retry. |
 | Exits with **code 6** | Wine prefix creation failed. Delete `/data/wine` and start again. |
 | Exits with **code 7** | The managed sandbox file could not be copied into `/data` (disk full?). |
+| Exits with **code 8** | The world backup before a mod list change failed (disk full?). Free space, or set `AF_MODS_BACKUP=false`. |
+| `the server refused to start because a mod ...` | A mod failed to download or load: wrong ID, removed from mod.io, not updated for the current game version, or an expired token. See [Mods](#mods). |
+| `AF_MODS: '...' is not a mod.io mod ID` | Use the number from the mod's mod.io page, not its name. |
 | `AF_SANDBOX_INI ... is a directory` | The host file for the bind mount did not exist, so Docker created a directory. Stop, delete that directory on the host, create the file, start again. |
 | Sandbox changes made in-game are gone | `AF_SANDBOX_INI` is set: the managed file is installed on every start. Put the change in the file instead. |
 | Not in the server browser | Wait a minute after `Session creation completed`. Check that **both** UDP ports are published with the same number on both sides, the host firewall, router port forwarding (CGNAT can't be forwarded), and the cloud provider's firewall. See the [README](../README.md#not-in-the-server-browser). |
 | `unhealthy` | The server isn't answering Steam queries on `AF_QUERY_PORT`. Look for a crash in the log, then restart. |
 | Restart loop after a game patch | Restart once more (to update), or start once with `AF_VALIDATE_FILES=true`. |
-| Disk full | `server/` is 3.3 GB. Old logs in `Saved/Logs/` and the game's backups grow slowly; prune them. |
+| Disk full | `server/` is 3.3 GB. With mods, each mod-change backup is a full copy of the world (5 are kept per world). Old logs in `Saved/Logs/` and the game's backups grow slowly; prune them. |
 
 ## 10. Removing everything
 

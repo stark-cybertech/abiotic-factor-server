@@ -22,7 +22,7 @@ let
     ;
 
   # Bump together with the release tag (Renovate does this).
-  defaultImage = "ghcr.io/stark-cybertech/abiotic-factor-server:0.2.0";
+  defaultImage = "ghcr.io/stark-cybertech/abiotic-factor-server:0.3.0";
 
   boolStr = b: if b then "true" else "false";
 
@@ -63,6 +63,16 @@ let
   sandboxKeys = lib.attrNames (if cfg.sandboxSettings == null then { } else cfg.sandboxSettings);
   unknownSandboxKeys = lib.filter (k: !(sandboxDefaults ? ${k})) sandboxKeys;
   badSandboxKeys = lib.filter (k: builtins.match "[A-Za-z][A-Za-z0-9_]*" k == null) sandboxKeys;
+
+  # --- mods ------------------------------------------------------------------
+  duplicateMods = lib.unique (lib.filter (m: lib.count (x: x == m) cfg.mods > 1) cfg.mods);
+  hasArg = prefix: lib.any (a: lib.hasPrefix prefix (lib.toLower a)) cfg.extraArgs;
+  modArgs = [
+    "-mods="
+    "-modsdir="
+    "-modinstalltimeout="
+    "-overridemodwarnings"
+  ];
 in
 {
   options.services.abiotic-factor = {
@@ -179,6 +189,48 @@ in
       description = "Rendered SandboxSettings.ini from sandboxSettings (null when not used).";
     };
 
+    mods = mkOption {
+      type = types.listOf types.ints.positive;
+      default = [ ];
+      example = [
+        6472275
+        6472552
+      ];
+      description = ''
+        mod.io mod IDs (the number on each mod's mod.io page). Maps to
+        AF_MODS. The server downloads them on every start, so each restart
+        gets the newest version. Players are offered the server's mods when
+        they join. Put a mod.io token (AF_MODIO_TOKEN) in `environmentFile`
+        so that the mods these depend on are downloaded too. Changing this
+        restarts the server on the next `nixos-rebuild switch`.
+      '';
+    };
+
+    modsBackup = mkOption {
+      type = types.bool;
+      default = true;
+      description = ''
+        Copy the world to `dataDir`/backups/mod-changes/ before the first
+        start with a different mod list (the newest 5 are kept). Maps to
+        AF_MODS_BACKUP.
+      '';
+    };
+
+    modInstallTimeout = mkOption {
+      type = types.nullOr (types.ints.between 60 7200);
+      default = null;
+      description = "Seconds the server waits for mod downloads (null: the server's default, 900). Maps to AF_MOD_INSTALL_TIMEOUT.";
+    };
+
+    overrideModWarnings = mkOption {
+      type = types.bool;
+      default = false;
+      description = ''
+        Start even if some mods failed to install or load, with the ones
+        that did. Maps to AF_MODS_OVERRIDE_WARNINGS.
+      '';
+    };
+
     openFirewall = mkOption {
       type = types.bool;
       default = false;
@@ -192,7 +244,7 @@ in
       description = ''
         Path (a string, so it is never copied into the Nix store) to a file
         with KEY=value lines, read by podman when the container starts.
-        Use it for AF_SERVER_PASSWORD and AF_ADMIN_PASSWORD.
+        Use it for AF_SERVER_PASSWORD, AF_ADMIN_PASSWORD and AF_MODIO_TOKEN.
       '';
     };
 
@@ -238,6 +290,24 @@ in
         message = "services.abiotic-factor: remove -SandboxIniPath= from extraArgs; sandboxSettings/sandboxSettingsFile set it.";
       }
       {
+        assertion = duplicateMods == [ ];
+        message = "services.abiotic-factor.mods: duplicate mod ID(s) ${
+          lib.concatMapStringsSep ", " toString duplicateMods
+        }.";
+      }
+      {
+        assertion = !(cfg.extraEnvironment ? AF_MODIO_TOKEN);
+        message = "services.abiotic-factor: do not put AF_MODIO_TOKEN in extraEnvironment (it lands in the Nix store); use environmentFile.";
+      }
+      {
+        assertion = !(hasArg "-modiotoken=");
+        message = "services.abiotic-factor: remove -ModioToken= from extraArgs (it would be stored and logged in clear); put AF_MODIO_TOKEN in environmentFile.";
+      }
+      {
+        assertion = cfg.mods == [ ] || !(lib.any hasArg modArgs);
+        message = "services.abiotic-factor: remove -Mods=, -ModsDir=, -ModInstallTimeout= and -OverrideModWarnings from extraArgs; the mods options set them.";
+      }
+      {
         assertion = badSandboxKeys == [ ];
         message = "services.abiotic-factor.sandboxSettings: invalid key(s) ${lib.concatStringsSep ", " badSandboxKeys} (letters, digits and '_', starting with a letter).";
       }
@@ -271,6 +341,21 @@ in
       }
       // lib.optionalAttrs (sandboxFile != null) {
         AF_SANDBOX_INI = sandboxMount;
+      }
+      # Only non-defaults, so a config without mods has the same environment
+      # as before. AF_MODS_BACKUP must still reach the launcher when mods = [ ]:
+      # removing every mod is a change it backs up.
+      // lib.optionalAttrs (cfg.mods != [ ]) {
+        AF_MODS = lib.concatMapStringsSep ";" toString cfg.mods;
+      }
+      // lib.optionalAttrs (!cfg.modsBackup) {
+        AF_MODS_BACKUP = "false";
+      }
+      // lib.optionalAttrs (cfg.modInstallTimeout != null) {
+        AF_MOD_INSTALL_TIMEOUT = toString cfg.modInstallTimeout;
+      }
+      // lib.optionalAttrs cfg.overrideModWarnings {
+        AF_MODS_OVERRIDE_WARNINGS = "true";
       }
       // cfg.extraEnvironment;
       environmentFiles = lib.optional (cfg.environmentFile != null) cfg.environmentFile;

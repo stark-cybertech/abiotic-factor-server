@@ -2,12 +2,13 @@
 # Abiotic Factor dedicated server launcher.
 #
 #   validate env -> check /data writable -> update game files
-#   -> create Wine prefix -> exec the server
+#   -> create Wine prefix -> install sandbox ini -> back up the world if
+#   the mod list changed -> exec the server
 #
 # Runs as the unprivileged image user (UID 10000). It never tries to fix
 # permissions itself; it explains what to run on the host instead.
 #
-# Usage: launcher.sh [run|healthcheck|mask]   (default: run)
+# Usage: launcher.sh [run|healthcheck|mask|watch]   (default: run)
 
 set -euo pipefail
 shopt -s nullglob
@@ -24,6 +25,19 @@ readonly SANDBOX_REL="Config/Managed/SandboxSettings.ini"
 readonly SANDBOX_MAX_BYTES=65536
 readonly STATE_FILE=/tmp/af-launcher.state
 readonly MIN_FREE_GB=8
+# mod.io: -ModsDir must be on Wine's C: drive (inside the prefix in /data).
+# Tested (Wine 10.0, game 1.5): with -ModioToken, any Z: path (the Linux
+# filesystem), including the default Saved\mod.io, fails with "Could not
+# create folder" (Windows error 4390), and the server refuses to start.
+readonly MODS_DIR_WIN='C:\modio'
+readonly MODS_STATE_DIR="${DATA_DIR}/.af-mods"
+readonly MODS_BACKUP_DIR="${DATA_DIR}/backups/mod-changes"
+readonly MODS_BACKUP_KEEP=5
+readonly MOD_INSTALL_TIMEOUT_DEFAULT=900
+# Exact server log lines (tested, game 1.5).
+readonly LOG_MODS_READY='Server mods ready'
+readonly LOG_MODS_FAILED='the server cannot start'
+readonly LOG_SESSION_READY='Session creation completed'
 
 log()  { printf '[launcher] %s\n' "$*"; }
 warn() { printf '[launcher] WARNING: %s\n' "$*" >&2; }
@@ -45,7 +59,15 @@ AF_AUTO_UPDATE="${AF_AUTO_UPDATE:-true}"
 AF_VALIDATE_FILES="${AF_VALIDATE_FILES:-false}"
 AF_EXTRA_ARGS="${AF_EXTRA_ARGS:-}"
 AF_SANDBOX_INI="${AF_SANDBOX_INI:-}"
+AF_MODS="${AF_MODS:-}"
+AF_MODIO_TOKEN="${AF_MODIO_TOKEN:-}"
+AF_MOD_INSTALL_TIMEOUT="${AF_MOD_INSTALL_TIMEOUT:-}"
+AF_MODS_OVERRIDE_WARNINGS="${AF_MODS_OVERRIDE_WARNINGS:-false}"
+AF_MODS_BACKUP="${AF_MODS_BACKUP:-true}"
 AF_DRY_RUN="${AF_DRY_RUN:-false}"
+
+# AF_MODS normalized by parse_mods: IDs in the given order, no duplicates.
+mods=()
 
 ###############################################################################
 # Healthcheck (invoked by Docker/Podman HEALTHCHECK, separate process).
@@ -57,6 +79,15 @@ healthcheck() {
         validating|updating|prefix)
             # Long first-start download: healthy while the launcher works.
             exit 0 ;;
+        mods)
+            # The server downloads its mods before it opens the query port.
+            # Healthy while that can still take, then query it like a
+            # running server (the log watcher may have missed the line).
+            local limit age
+            limit="${AF_MOD_INSTALL_TIMEOUT:-$MOD_INSTALL_TIMEOUT_DEFAULT}"
+            [[ "$limit" =~ ^[0-9]+$ ]] || limit="$MOD_INSTALL_TIMEOUT_DEFAULT"
+            age=$(( $(date +%s) - $(stat -c %Y "$STATE_FILE" 2>/dev/null || echo 0) ))
+            if (( age < 10#$limit + 300 )); then exit 0; fi ;;
         server) ;;
         *) echo "launcher state: ${st}"; exit 1 ;;
     esac
@@ -92,7 +123,7 @@ validate_env() {
         err "AF_GAME_PORT and AF_QUERY_PORT must differ (both are ${AF_GAME_PORT})."
     fi
     local b
-    for b in AF_AUTO_UPDATE AF_VALIDATE_FILES AF_DRY_RUN; do
+    for b in AF_AUTO_UPDATE AF_VALIDATE_FILES AF_DRY_RUN AF_MODS_OVERRIDE_WARNINGS AF_MODS_BACKUP; do
         is_bool "${!b}" || err "${b}='${!b}' must be 'true' or 'false'."
     done
     if [[ -z "$AF_SERVER_NAME" ]]; then
@@ -114,6 +145,7 @@ validate_env() {
     done
 
     validate_sandbox_ini
+    validate_mods
 
     if (( ${#errors[@]} > 0 )); then
         printf '[launcher] ERROR: invalid configuration:\n' >&2
@@ -205,6 +237,117 @@ install_sandbox_ini() {
         die "could not copy ${AF_SANDBOX_INI} to ${dst}." 7
     fi
     log "Sandbox settings: ${AF_SANDBOX_INI} -> Saved/${SANDBOX_REL} (sha256 $(sha256sum < "$dst" | cut -c1-12)). In-game sandbox changes are replaced on every start."
+}
+
+###############################################################################
+# mod.io mods (AF_MODS, AF_MODIO_TOKEN, ...).
+#
+# The server downloads the listed mods from mod.io on every start (tested:
+# even with a token it fetches them again, so each start gets the newest
+# version). With a token it also adds the mods they depend on. Clients are
+# offered the server's mods when they join.
+###############################################################################
+parse_mods() {
+    mods=()
+    local raw id seen=" " bad=()
+    # IDs separated by ';', ',' or whitespace. No globbing.
+    set -f
+    read -r -a raw <<< "${AF_MODS//[;,]/ }"
+    set +f
+    for id in "${raw[@]}"; do
+        if [[ ! "$id" =~ ^[0-9]{1,12}$ ]]; then
+            bad+=("$id")
+        elif [[ "$seen" != *" $((10#$id)) "* ]]; then
+            mods+=("$((10#$id))")
+            seen+="$((10#$id)) "
+        fi
+    done
+    if (( ${#bad[@]} > 0 )); then
+        err "AF_MODS: '${bad[*]:0:5}' is not a mod.io mod ID. Use the numeric ID from the mod's page on mod.io (e.g. AF_MODS=6472275;6472552), not its name."
+    fi
+}
+
+validate_mods() {
+    parse_mods
+    local extra="${AF_EXTRA_ARGS,,}" f
+    # A token in AF_EXTRA_ARGS would be logged unmasked: never allow it.
+    if [[ "$extra" == *-modiotoken=* ]]; then
+        err "AF_EXTRA_ARGS contains -ModioToken=; use AF_MODIO_TOKEN instead (it is masked in the logs, AF_EXTRA_ARGS is not)."
+    fi
+    if (( ${#mods[@]} > 0 )); then
+        for f in -mods= -modsdir= -modinstalltimeout= -overridemodwarnings; do
+            if [[ "$extra" == *"$f"* ]]; then
+                err "AF_EXTRA_ARGS contains ${f%=} while AF_MODS is set; use only the AF_MODS* variables."
+            fi
+        done
+    fi
+    if [[ -n "$AF_MODIO_TOKEN" ]]; then
+        # mod.io tokens are JWTs. Never print the value.
+        if [[ ! "$AF_MODIO_TOKEN" =~ ^[A-Za-z0-9._~+/=-]+$ ]]; then
+            err "AF_MODIO_TOKEN must not contain spaces, quotes or control characters (value not shown). Paste the token from https://mod.io/me/access exactly."
+        elif (( ${#AF_MODIO_TOKEN} > 8192 )); then
+            err "AF_MODIO_TOKEN is ${#AF_MODIO_TOKEN} characters; a mod.io token is a few KB at most (value not shown)."
+        fi
+    fi
+    if [[ -n "$AF_MOD_INSTALL_TIMEOUT" ]]; then
+        is_int_in "$AF_MOD_INSTALL_TIMEOUT" 60 7200 \
+            || err "AF_MOD_INSTALL_TIMEOUT='${AF_MOD_INSTALL_TIMEOUT}' must be a number of seconds from 60 to 7200 (empty: the server's default, ${MOD_INSTALL_TIMEOUT_DEFAULT})."
+    fi
+}
+
+warn_mods() {
+    if (( ${#mods[@]} == 0 )); then
+        [[ -z "$AF_MODIO_TOKEN" ]] || warn "AF_MODIO_TOKEN is set but AF_MODS is empty: no mods are loaded."
+        return 0
+    fi
+    log "Mods: ${#mods[@]} listed ($(IFS=';'; echo "${mods[*]}")); the server downloads them from mod.io on every start."
+    if [[ -z "$AF_MODIO_TOKEN" ]]; then
+        warn "AF_MODIO_TOKEN is not set: mods that your mods depend on are NOT downloaded; list them in AF_MODS yourself, or set a mod.io token (README, \"Mods\")."
+    fi
+}
+
+# Copy the world before the first start with a different mod list: removing
+# a mod deletes its content from the world, and adding one writes into it.
+# The last applied list is kept per world in ${MODS_STATE_DIR}.
+backup_on_mod_change() {
+    local world="$AF_WORLD_SAVE_NAME"
+    local list_file="${MODS_STATE_DIR}/${world}.list"
+    local world_dir="${SAVED_DIR}/SaveGames/Server/Worlds/${world}"
+    local now prev=""
+    # Sorted: only the set of mods matters, not the order.
+    now=""
+    if (( ${#mods[@]} > 0 )); then
+        now="$(printf '%s\n' "${mods[@]}" | sort -n | paste -sd';' -)"
+    fi
+    if [[ -f "$list_file" ]]; then prev="$(cat "$list_file")"; fi
+    [[ "$now" == "$prev" ]] && return 0
+
+    if [[ "$AF_MODS_BACKUP" == true && -d "$world_dir" ]]; then
+        local ts dst tmp
+        # Nanoseconds: two changes within a second must not share a name.
+        ts="$(date -u +%Y%m%dT%H%M%S.%NZ)"
+        dst="${MODS_BACKUP_DIR}/${world}/${ts}"
+        tmp="${dst}.tmp.$$"
+        log "Mod list changed for world '${world}' (before: ${prev:-none}; now: ${now:-none}). Backing up the world to ${dst}."
+        if ! { mkdir -p "$tmp" && cp -a -- "$world_dir" "$tmp/${world}" \
+               && printf 'world=%s\nmods_before=%s\nmods_after=%s\n' "$world" "$prev" "$now" > "$tmp/MODS.txt" \
+               && mv -- "$tmp" "$dst"; }; then
+            rm -rf -- "$tmp"
+            die "could not back up ${world_dir} to ${dst} (disk full?). Free space, or set AF_MODS_BACKUP=false to start without a backup." 8
+        fi
+        # Keep the newest ${MODS_BACKUP_KEEP}; names sort by time.
+        local old=("${MODS_BACKUP_DIR}/${world}"/[0-9]*Z)
+        local n=$(( ${#old[@]} - MODS_BACKUP_KEEP )) i
+        for (( i = 0; i < n; i++ )); do
+            rm -rf -- "${old[i]}" && log "Removed old mod-change backup ${old[i]##*/}."
+        done
+    elif [[ "$AF_MODS_BACKUP" != true && -d "$world_dir" ]]; then
+        warn "Mod list changed for world '${world}' and AF_MODS_BACKUP=false: no backup taken."
+    fi
+    mkdir -p "$MODS_STATE_DIR"
+    if ! { printf '%s\n' "$now" > "${list_file}.tmp.$$" && mv -f -- "${list_file}.tmp.$$" "$list_file"; }; then
+        die "could not write ${list_file}." 8
+    fi
 }
 
 ###############################################################################
@@ -313,18 +456,45 @@ mask() {
     # Pure bash on purpose: secrets never appear in any process's argv
     # (visible to every host user via ps), and there is no awk input
     # buffering. Quoted patterns are literal, not globs.
-    local line a="$AF_SERVER_PASSWORD" b="$AF_ADMIN_PASSWORD"
-    if (( ${#b} > ${#a} )); then local t="$a"; a="$b"; b="$t"; fi
+    local line s i j t secrets=()
+    for s in "$AF_SERVER_PASSWORD" "$AF_ADMIN_PASSWORD" "$AF_MODIO_TOKEN"; do
+        if [[ -n "$s" ]]; then secrets+=("$s"); fi
+    done
+    # Longest first, so a secret that contains another is masked whole.
+    for (( i = 1; i < ${#secrets[@]}; i++ )); do
+        for (( j = i; j > 0 && ${#secrets[j]} > ${#secrets[j-1]}; j-- )); do
+            t="${secrets[j]}"; secrets[j]="${secrets[j-1]}"; secrets[j-1]="$t"
+        done
+    done
     while IFS= read -r line || [[ -n "$line" ]]; do
-        [[ -n "$a" ]] && line="${line//"$a"/********}"
-        [[ -n "$b" ]] && line="${line//"$b"/********}"
+        for s in "${secrets[@]}"; do line="${line//"$s"/********}"; done
         printf '%s\n' "$line"
+    done
+}
+
+# Reads the (already masked) server log, passes it through and acts on the
+# mod lines: "mods ready" moves the healthcheck from `mods` to `server`; a
+# refused mod set stops the server at once instead of the game's own
+# 5-minute wait. $1 is the server's PID (empty in tests: exit 8 instead).
+watch_log() {
+    local pid="${1:-}" line
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        printf '%s\n' "$line"
+        case "$line" in
+            *"$LOG_MODS_READY"*|*"$LOG_SESSION_READY"*)
+                if [[ "$(cat "$STATE_FILE" 2>/dev/null)" == mods ]]; then state server; fi ;;
+            *"$LOG_MODS_FAILED"*)
+                state modsfailed
+                printf '[launcher] ERROR: the server refused to start because a mod could not be installed or loaded (see the errors above). Check the IDs in AF_MODS and AF_MODIO_TOKEN, wait for the mod to be updated for this game version, or set AF_MODS_OVERRIDE_WARNINGS=true to start with the mods that did load.\n' >&2
+                if [[ -n "$pid" ]]; then kill -TERM "$pid" 2>/dev/null || true; else exit 8; fi ;;
+        esac
     done
 }
 
 forward_log() {
     mkdir -p "$LOG_DIR"
-    tail -n 0 -F "$LOG_FILE" 2>/dev/null | mask &
+    # $$ is the launcher's PID, which `exec` hands to the server.
+    tail -n 0 -F "$LOG_FILE" 2>/dev/null | mask | watch_log "$$" &
 }
 
 ###############################################################################
@@ -338,6 +508,8 @@ run() {
     update_game
     ensure_prefix
     install_sandbox_ini
+    warn_mods
+    backup_on_mod_change
 
     # Command-line flags, verified against the official documentation:
     #   https://github.com/DFJacob/AbioticFactorDedicatedServer/wiki/Technical-%E2%80%90-Launch-Parameters
@@ -368,6 +540,22 @@ run() {
     if [[ -n "$AF_SANDBOX_INI" ]]; then
         cmd+=("-SandboxIniPath=${SANDBOX_REL}"); shown+=("-SandboxIniPath=${SANDBOX_REL}")
     fi
+    if (( ${#mods[@]} > 0 )); then
+        local m
+        m="-Mods=$(IFS=';'; echo "${mods[*]}")"
+        cmd+=("$m"); shown+=("$m")
+        if [[ -n "$AF_MODIO_TOKEN" ]]; then
+            cmd+=("-ModioToken=${AF_MODIO_TOKEN}" "-ModsDir=${MODS_DIR_WIN}")
+            shown+=("-ModioToken=********" "-ModsDir=${MODS_DIR_WIN}")
+        fi
+        if [[ -n "$AF_MOD_INSTALL_TIMEOUT" ]]; then
+            m="-ModInstallTimeout=$((10#$AF_MOD_INSTALL_TIMEOUT))"
+            cmd+=("$m"); shown+=("$m")
+        fi
+        if [[ "$AF_MODS_OVERRIDE_WARNINGS" == true ]]; then
+            cmd+=(-OverrideModWarnings); shown+=(-OverrideModWarnings)
+        fi
+    fi
     if [[ -n "$AF_EXTRA_ARGS" ]]; then
         # Whitespace-separated, no globbing, no quote processing.
         local extra
@@ -383,8 +571,10 @@ run() {
         exit 0
     fi
 
+    # With mods the query port opens only after they are installed; the
+    # log watcher switches the state to `server` then.
+    if (( ${#mods[@]} > 0 )); then state mods; else state server; fi
     forward_log
-    state server
     cd "${SERVER_DIR}/AbioticFactor/Binaries/Win64"
     # exec keeps the server as tini's direct child (signals, exit code).
     exec "${cmd[@]}" >/dev/null 2> >(mask >&2)
@@ -393,6 +583,7 @@ run() {
 case "${1:-run}" in
     run) run ;;
     healthcheck) healthcheck ;;
-    mask) mask ;;   # stdin -> stdout with passwords masked (used by tests)
-    *) die "unknown command '$1' (expected: run, healthcheck, mask)" 64 ;;
+    mask) mask ;;   # stdin -> stdout with secrets masked (used by tests)
+    watch) watch_log "" ;;   # log watcher on stdin, exits 8 on a refused mod set (tests)
+    *) die "unknown command '$1' (expected: run, healthcheck, mask, watch)" 64 ;;
 esac

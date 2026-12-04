@@ -45,6 +45,12 @@ take longer than any sensible `start-period`, and an "unhealthy" restart
 loop mid-download would never finish. After that, `--start-period=5m` covers
 server boot (about 10 s in testing).
 
+With mods, the server downloads them before it opens the query port (up
+to `-ModInstallTimeout`, default 900 s). The launcher's log watcher keeps
+the state at `mods` (healthy) until the server logs `Server mods ready`.
+If that line never comes, the check starts querying the server once the
+timeout plus 5 minutes has passed.
+
 Podman's default OCI image format drops `HEALTHCHECK`: build locally with
 `--format docker`. CI images (buildx) keep it.
 
@@ -61,6 +67,7 @@ Podman's default OCI image format drops `HEALTHCHECK`: build locally with
 | `--userns=keep-id` (rootless Podman) | works | Tested with named volumes. `--userns=keep-id:uid=10000,gid=10000` makes a bind mount owned by your own user writable (tested). |
 | `--userns=auto` (NixOS module) | **not enabled** | Rootless Podman here: `not enough unused IDs in user namespace` with the default 65536 subuid range, even with `size=10001`. Rootful (the NixOS module) needs a `containers` entry in `/etc/subuid`/`/etc/subgid`, which NixOS does not create by default. The bigger problem is that the container's UID 10000 would map to a random host UID, so the `dataDir` created 10000:10000 by tmpfiles would not be writable without `:U` (a chown, which this project avoids) or an idmapped mount. Not tested rootful (needs root). |
 | Sandbox ini mount (`/config/SandboxSettings.ini:ro`) | optional | Only with `AF_SANDBOX_INI`. Read-only: the launcher copies it into `/data`, so the server can never write to your file and the root filesystem stays read-only. On NixOS the rendered file is in the Nix store (it holds no secrets). |
+| Outbound network | needed | Steam (game download, server list), Epic Online Services, and, with `AF_MODS`, mod.io (`g-13105.modapi.io` and its download hosts). No inbound port beyond the two UDP ports. |
 | `--privileged`, `network_mode: host` | never | Not needed. Host networking would also expose every Wine helper socket. |
 | `--memory` | optional | NixOS `memoryMax`. Not set in compose by default (the right value depends on player count); add `mem_limit:` if you want one. |
 | `--pids-limit` | optional | Not set by default. Measured: 16 processes, 92 threads when idle. A limit such as `pids_limit: 512` is safe if you want one. |
@@ -101,10 +108,14 @@ first thing to revisit.
   (`tail -F`, it is rotated at every start) and discards the stdout copy,
   so `docker logs` shows the complete log exactly once (tested: identical to
   the file). Wine's stderr is kept.
-- **The game logs its own command line, passwords included.** Everything
-  the launcher forwards goes through a literal, pure-bash mask (no secret
-  in any process's argv). The launcher's own `Starting:` line is masked as
-  well. Tested: 0 occurrences in `podman logs`.
+- **The game logs its own command line, passwords and mod.io token
+  included.** Everything the launcher forwards goes through a literal,
+  pure-bash mask (no secret in any process's argv). The launcher's own
+  `Starting:` line is masked as well. Tested: 0 occurrences in
+  `podman logs`. `-ModioToken=` in `AF_EXTRA_ARGS` is rejected, because
+  extra arguments are not treated as secrets.
+- The mod.io SDK logs request URLs with an `api_key=` parameter. That is
+  the game's own public mod.io key, built into the game, not yours.
 - Not fixable from the container, so documented in the README:
   - the log **file** in the volume contains the passwords (the game writes it);
   - the server's command line, passwords included, is visible in the host's
@@ -131,6 +142,9 @@ Verified against the official wiki (revision `c99aecc`, 2026-10-27):
 | `-useperfthreads` | kept | "currently recommended" by the wiki. |
 | `-PORT`, `-QueryPort`, `-MaxServerPlayers`, `-SteamServerName`, `-WorldSaveName` | kept | From `AF_*`. Server names with spaces work (tested). |
 | `-ServerPassword`, `-AdminPassword` | only if set | Omitted when empty (no password / admin-by-password disabled). |
+| `-Mods`, `-ModInstallTimeout`, `-OverrideModWarnings` | only with `AF_MODS` | From the `AF_MODS*` variables (wiki, "Mods" section, 2026-10-26). Mod flags in `AF_EXTRA_ARGS` are rejected while `AF_MODS` is set. |
+| `-ModioToken`, `-ModsDir=C:\modio` | only with `AF_MODS` and `AF_MODIO_TOKEN` | Tested under Wine 10.0, game 1.5: with a token, the default mods folder (`Saved\mod.io`) and any other path on `Z:` (Wine's view of the Linux filesystem) fail with `Could not create folder` (Windows error 4390), and the server refuses to start. A folder on `C:` (inside the Wine prefix in `/data`) works. The server downloads the mods again on every start anyway (mod.io's `state.json` stays empty), so keeping them in the prefix costs nothing. |
+| `-SideloadMods` | **not supported** | Out of scope for now. |
 | `-SandboxIniPath` | only with `AF_SANDBOX_INI` | Relative to `Saved/` per the Launch Parameters page; always `Config/Managed/SandboxSettings.ini`, the launcher's copy. Passing it in `AF_EXTRA_ARGS` as well is rejected. |
 | `-NoAsyncLoadingThread` | **dropped** | The Quickstart example uses it, but the Launch Parameters page says it is "not currently recommended after server community feedback". Add it via `AF_EXTRA_ARGS` if you want it. |
 | `-log`, `-newconsole` | **dropped** | They only open a console window; logs come from the file. |

@@ -105,6 +105,7 @@ starts and never copied into the store):
 # /run/secrets/abiotic-factor.env  (mode 0400, owner root)
 AF_SERVER_PASSWORD=change-me
 AF_ADMIN_PASSWORD=also-change-me
+AF_MODIO_TOKEN=eyJ...          # only if you use mods
 ```
 
 Files decrypted by agenix or sops-nix work as-is, e.g.
@@ -132,6 +133,11 @@ public API; names are stable.
 | `AF_VALIDATE_FILES` | `false` | `validateFiles` | Checksum every game file during the update (slow; use after a crash or disk problem). |
 | `AF_EXTRA_ARGS` | *(empty)* | `extraArgs` (list) | Extra [launch parameters](https://github.com/DFJacob/AbioticFactorDedicatedServer/wiki/Technical-%E2%80%90-Launch-Parameters), whitespace separated, e.g. `-PlatformLimited=PC`. No quoting. |
 | `AF_SANDBOX_INI` | *(empty: per-world file)* | `sandboxSettings` (attrs) or `sandboxSettingsFile` | Path **inside the container** of a managed `SandboxSettings.ini`, normally `/config/SandboxSettings.ini`. See [Sandbox settings](#sandbox-settings). |
+| `AF_MODS` | *(empty: no mods)* | `mods` (list of ints) | mod.io mod IDs, separated by `;`, `,` or spaces. See [Mods](#mods). |
+| `AF_MODIO_TOKEN` | *(empty)* | — (use `environmentFile`) | mod.io access token (read-only is enough). Needed to download the mods your mods depend on. A secret: masked like the passwords. |
+| `AF_MODS_BACKUP` | `true` | `modsBackup` | Copy the world to `/data/backups/mod-changes/` before the first start with a different mod list. |
+| `AF_MOD_INSTALL_TIMEOUT` | *(empty: 900)* | `modInstallTimeout` | Seconds the server waits for mod downloads, 60–7200. |
+| `AF_MODS_OVERRIDE_WARNINGS` | `false` | `overrideModWarnings` | Start even if some mods failed to install or load. |
 | `AF_DRY_RUN` | `false` | via `extraEnvironment` | Do everything except start the server, then exit. For testing. |
 
 NixOS-only options: `enable`, `image` (default: this flake's pinned release
@@ -209,6 +215,60 @@ see [Stopping and saving](#stopping-and-saving)). With a string
 `sandboxSettingsFile`, edits take effect at the next
 `systemctl restart podman-abiotic-factor`.
 
+### Mods
+
+The game's official mods come from [mod.io](https://mod.io/g/abiotic-factor).
+List them by **numeric ID**: the number on each mod's mod.io page, not
+its name.
+
+```sh
+AF_MODS=6472275;6472552
+AF_MODIO_TOKEN=eyJ...          # optional, recommended; a secret
+```
+
+How the server handles them (tested with game 1.5 under Wine):
+
+- **Every start downloads every listed mod again**, so each restart gets
+  the newest version of each mod. Mod versions cannot be pinned. A few
+  small mods take seconds; large ones are limited by your connection.
+- **Token.** With `AF_MODIO_TOKEN`, the server also downloads the mods
+  your mods depend on. Without it, list those yourself (the launcher warns
+  you). Create the token at [mod.io/me/access](https://mod.io/me/access)
+  (an OAuth 2 access token; the **read** scope is enough, tested). It is tied to that
+  mod.io account and expires after a year. Use a separate mod.io account
+  for the server, and put the token where the passwords go: `.env`, an
+  `--env-file`, or the NixOS `environmentFile`, never a Nix option.
+- **Players** see the server's mods when they join and are offered to
+  install them in one click. Nothing to do on the server side.
+- **A mod that fails** (wrong ID, removed from mod.io, not yet updated for
+  a new game version) makes the server refuse to start. The launcher
+  stops the container at once with an error that explains this, instead
+  of the game's 5-minute wait. `AF_MODS_OVERRIDE_WARNINGS=true` starts
+  with the mods that did load.
+- **Mods change the world.** Adding a mod writes its content into the
+  world; removing one deletes it again, and the developers don't
+  guarantee stability. So before the first start with a different mod
+  list (added, removed, or all removed), the launcher copies the world to
+  `/data/backups/mod-changes/<world>/<time>/` with a `MODS.txt` that names
+  the old and new list. It keeps the newest 5. Turn this off with
+  `AF_MODS_BACKUP=false`.
+- **Game updates** can disable mods until their authors update them; see
+  [the runbook](docs/RUNBOOK.md#mods).
+
+NixOS:
+
+```nix
+services.abiotic-factor = {
+  mods = [ 6472275 6472552 ];
+  environmentFile = "/run/secrets/abiotic-factor.env";  # AF_MODIO_TOKEN=...
+};
+```
+
+Changing `mods` restarts the server on `nixos-rebuild switch`. Passing mod
+flags (`-Mods=`, `-ModioToken=`, …) in `AF_EXTRA_ARGS` / `extraArgs` is
+rejected while the mod settings are used; `-ModioToken=` is always
+rejected there, because it would be logged unmasked.
+
 ## Data layout
 
 Everything writable is in the `/data` volume:
@@ -217,7 +277,9 @@ Everything writable is in the `/data` volume:
 |---|---|
 | `/data/server/` | Server files from Steam (re-downloadable) |
 | `/data/server/AbioticFactor/Saved/` | **Your worlds, configs and logs: back this up** |
-| `/data/wine/` | Wine prefix (re-created if deleted) |
+| `/data/wine/` | Wine prefix (re-created if deleted); mods are downloaded into it (`drive_c/modio/`) |
+| `/data/backups/mod-changes/` | World copies taken when the mod list changed |
+| `/data/.af-mods/` | The mod list last started with, per world |
 
 ## Stopping and saving
 
@@ -270,15 +332,17 @@ short:
   space; retry, or set `AF_VALIDATE_FILES=true` once.
 - **Container restarts with exit 2**: invalid configuration; the log says
   which variable.
+- **`the server refused to start because a mod ...`**: see
+  [Mods](#mods) and the [runbook](docs/RUNBOOK.md#mods).
 - **Health status `unhealthy`**: the server is not answering Steam queries on
   `AF_QUERY_PORT`. Check the log for a crash.
 
 ## Security notes
 
-- Passwords are plain environment variables (from `.env` or
-  `environmentFile`). Anyone who can run `docker inspect` on the container
-  can read them, as with any env var.
-- The game only accepts passwords as command-line flags, so they are also
+- Passwords and the mod.io token are plain environment variables (from
+  `.env` or `environmentFile`). Anyone who can run `docker inspect` on the
+  container can read them, as with any env var.
+- The game only accepts them as command-line flags, so they are also
   visible in the host's process list (`ps`) to other users on the host,
   and the game writes its command line into
   `Saved/Logs/AbioticFactor.log` in your volume. On shared hosts, mount
