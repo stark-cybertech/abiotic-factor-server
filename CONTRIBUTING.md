@@ -1,5 +1,8 @@
 # Contributing
 
+Support for this project is limited (see the note at the top of the
+README). Pull requests are welcome, but reviews may be slow.
+
 **All you need is Docker** (or Podman). You never need Nix unless you touch
 `nix/`, `flake.nix` or `flake.lock`.
 
@@ -123,7 +126,7 @@ No registry credentials are stored: the job logs in with the workflow's own
    ```
 2. **Actions**: check that the `image` workflow ran green on `main`. This is
    its first real run with Docker; nothing is published yet.
-3. **Org settings** (Settings → Actions → General): Actions allowed, and
+3. **Repository settings** (Settings → Actions → General): Actions allowed, and
    workflows may request `packages: write`. (The job requests it
    explicitly, so the default read-only token setting is fine.)
 4. Install the Renovate GitHub app on the repository (optional, for the
@@ -165,7 +168,7 @@ git push origin v0.3.0
 Watch the `image` workflow; the `push` job runs after `build-test`
 passes. Then:
 
-- **First release only:** in the org's *Packages* →
+- **First release only:** in your account's *Packages* →
   `abiotic-factor-server` → *Package settings*, check that the repository
   is linked (via the `org.opencontainers.image.source` label) and set the
   visibility to **Public**. New GHCR packages can start out private, and

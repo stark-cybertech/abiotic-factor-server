@@ -5,6 +5,11 @@
 > into your data volume on first start. Abiotic Factor is © Deep Field Games /
 > Playstack; this project is not affiliated with them.
 
+> **About this project:** most of the code and documentation here was
+> written by Claude (Anthropic's AI model), with human direction, review
+> and testing. It is a personal project, shared as-is: support is limited,
+> and issues and pull requests may not get a quick answer, or any.
+
 Runs the Windows-only dedicated server on Linux through Wine, as a container
 that:
 
@@ -12,8 +17,8 @@ that:
   setuid binaries in the image;
 - works with a read-only root filesystem, all capabilities dropped and
   `no-new-privileges`, and with rootless Podman;
-- is actively maintained (base image, Wine and DepotDownloader are tracked
-  by Renovate and tested in CI).
+- keeps its dependencies current automatically (base image, Wine and
+  DepotDownloader are tracked by Renovate and tested in CI).
 
 **Why non-root?** Existing images run a large, closed-source Windows
 binary plus Wine as root, so any exploit in the game's network code would
