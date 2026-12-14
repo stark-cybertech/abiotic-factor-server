@@ -1,7 +1,7 @@
 # Contributing
 
-Support for this project is limited (see the note at the top of the
-README). Pull requests are welcome, but reviews may be slow.
+This project is shared as-is, without support (see the note at the top
+of the README). Pull requests may not be reviewed.
 
 **All you need is Docker** (or Podman). You never need Nix unless you touch
 `nix/`, `flake.nix` or `flake.lock`.
