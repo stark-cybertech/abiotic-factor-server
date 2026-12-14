@@ -1,31 +1,32 @@
 # Abiotic Factor dedicated server (hardened container)
 
-> **Legal note:** this image contains **no game files**. The Abiotic Factor
+> **About this project:** most of the code and documentation here was
+> written by Claude (Anthropic's AI model), with human direction and
+> testing. It is a personal project, shared as-is and without support.
+> It may contain mistakes; read the code before relying on it. Issues and
+> pull requests may not get an answer.
+
+> **Legal note:** this image contains no game files. The Abiotic Factor
 > dedicated server (Steam app 2857200) is downloaded from Steam, anonymously,
 > into your data volume on first start. Abiotic Factor is © Deep Field Games /
 > Playstack; this project is not affiliated with them.
 
-> **About this project:** most of the code and documentation here was
-> written by Claude (Anthropic's AI model), with human direction, review
-> and testing. It is a personal project, shared as-is: support is limited,
-> and issues and pull requests may not get a quick answer, or any.
-
 Runs the Windows-only dedicated server on Linux through Wine, as a container
-that:
+that aims to need as little privilege as possible:
 
-- runs as a fixed non-root user (UID/GID 10000), never as root, with no
-  setuid binaries in the image;
-- works with a read-only root filesystem, all capabilities dropped and
-  `no-new-privileges`, and with rootless Podman;
-- keeps its dependencies current automatically (base image, Wine and
-  DepotDownloader are tracked by Renovate and tested in CI).
+- it runs as a fixed non-root user (UID/GID 10000), and setuid/setgid bits
+  are removed from the image;
+- it has been run with a read-only root filesystem, all capabilities
+  dropped, `no-new-privileges`, and under rootless Podman;
+- Renovate is set up to propose updates for the base image and
+  DepotDownloader, which CI builds and smoke-tests.
 
-**Why non-root?** Existing images run a large, closed-source Windows
-binary plus Wine as root, so any exploit in the game's network code would
-start with root in the container, one kernel bug away from the host. Here
-a compromise gets an unprivileged user that can write only its own data
-directory. None of this costs you anything: the server needs no privileges
-at all.
+**Why non-root?** Many server images run the game and Wine as root. The
+game is a large, closed-source Windows binary, so a bug in its network code
+would give an attacker root inside the container. Running as an
+unprivileged user limits what such a bug could reach to the data volume,
+reducing (not removing) the risk. In testing, the server did not need any
+privileges.
 
 Image: `ghcr.io/stark-cybertech/abiotic-factor-server` (amd64 only).
 Ports: **7777/udp** (game) and **27015/udp** (Steam query).
@@ -122,8 +123,8 @@ owner 10000:10000 by systemd-tmpfiles. The unit is
 
 ## Configuration
 
-All configuration is through environment variables. This table is the
-public API; names are stable.
+All configuration is through environment variables. The intent is to keep
+the names stable; a rename would come with a major version bump.
 
 | Variable | Default | NixOS option | Description |
 |---|---|---|---|
@@ -151,9 +152,10 @@ tag), `openFirewall` (default `false`), `environmentFile`, `dataDir`,
 `sandboxSettings`, `sandboxSettingsFile` (see below).
 
 Invalid values stop the container at start with a message listing every
-problem. Passwords are never printed: the launcher masks them in its own
-output **and** in the server log it forwards (the game logs its own
-command line).
+problem. The launcher tries to keep passwords out of the container log: it masks
+them in its own output and in the server log it forwards (the game logs
+its own command line). See [Security notes](#security-notes) for where
+they can still appear.
 
 Admins without a password go in
 `/data/server/AbioticFactor/Saved/SaveGames/Server/Admin.ini`.
@@ -177,8 +179,8 @@ with their defaults. There are two ways to handle them:
   (a `[SandboxSettings]` header and `Key=Value` lines; errors stop the
   container with exit code 2), copies it to
   `Saved/Config/Managed/SandboxSettings.ini` and starts the server with
-  `-SandboxIniPath=Config/Managed/SandboxSettings.ini`. Your file always
-  wins: changes made in-game are replaced at the next start. The world's
+  `-SandboxIniPath=Config/Managed/SandboxSettings.ini`. Your file
+  takes precedence: changes made in-game are replaced at the next start. The world's
   own file is left untouched, so unsetting `AF_SANDBOX_INI` goes back to it.
 
 Docker Compose:
@@ -231,20 +233,21 @@ AF_MODS=6472275;6472552
 AF_MODIO_TOKEN=eyJ...          # optional, recommended; a secret
 ```
 
-How the server handles them (tested with game 1.5 under Wine):
+How the server handled them in testing (game 1.5 under Wine; later game
+versions may behave differently):
 
-- **Every start downloads every listed mod again**, so each restart gets
-  the newest version of each mod. Mod versions cannot be pinned. A few
+- **Every start downloaded every listed mod again**, so each restart gets
+  the newest version of each mod. We found no way to pin mod versions. A few
   small mods take seconds; large ones are limited by your connection.
 - **Token.** With `AF_MODIO_TOKEN`, the server also downloads the mods
   your mods depend on. Without it, list those yourself (the launcher warns
   you). Create the token at [mod.io/me/access](https://mod.io/me/access)
-  (an OAuth 2 access token; the **read** scope is enough, tested). It is tied to that
+  (an OAuth 2 access token; the **read** scope was enough in testing). It is tied to that
   mod.io account and expires after a year. Use a separate mod.io account
   for the server, and put the token where the passwords go: `.env`, an
   `--env-file`, or the NixOS `environmentFile`, never a Nix option.
 - **Players** see the server's mods when they join and are offered to
-  install them in one click. Nothing to do on the server side.
+  install them in one click.
 - **A mod that fails** (wrong ID, removed from mod.io, not yet updated for
   a new game version) makes the server refuse to start. The launcher
   stops the container at once with an error that explains this, instead
@@ -288,13 +291,13 @@ Everything writable is in the `/data` volume:
 
 ## Stopping and saving
 
-The server **cannot be shut down gracefully** under Wine: no signal makes
-it save first (tested; see [HARDENING.md](docs/HARDENING.md#graceful-stop)).
+We found no way to shut the server down gracefully under Wine: none of
+the signals we tried made it save first (details in [HARDENING.md](docs/HARDENING.md#graceful-stop)).
 It autosaves on its own (community reports: every 30 minutes, with rotating
 copies in `Saved/SaveGames/Server/Backups/`) and checks the world save for
 corruption on start. Anything since the last autosave is lost on stop, so
 stop it when nobody is playing, ideally shortly after an autosave.
-`docker stop` returns within a few seconds.
+`docker stop` usually returns within a few seconds.
 
 ## Troubleshooting
 
@@ -310,7 +313,7 @@ stop it when nobody is playing, ideally shortly after an autosave.
    `openFirewall = true` on NixOS).
 4. **Home router / NAT**: forward both UDP ports to the host's LAN IP. If your
    ISP uses CGNAT (your router's WAN IP differs from what
-   whatismyip shows), port forwarding cannot work; use a VPS or a tunnel.
+   whatismyip shows), port forwarding usually won't work; use a VPS or a tunnel.
 5. **Cloud firewall**: VPS providers (AWS security groups, Hetzner, Oracle,
    GCP, …) have a separate firewall in their web console. Allow inbound UDP
    7777 and 27015 there as well.
@@ -318,12 +321,12 @@ stop it when nobody is playing, ideally shortly after an autosave.
 
 ### Volume permission errors
 
-The container runs as UID 10000 and never changes ownership itself. If
+The container runs as UID 10000 and does not change file ownership itself. If
 `/data` is not writable it stops with exit code 3 and prints the fix. In
 short:
 
-- **Named volume** (`-v abiotic-data:/data`, as in the quick start): works
-  out of the box.
+- **Named volume** (`-v abiotic-data:/data`, as in the quick start): should
+  work without extra steps.
 - **Bind mount, rootful Docker**: `sudo chown -R 10000:10000 /srv/abiotic`
 - **Bind mount, rootless Podman**: `podman unshare chown -R 10000:10000 /srv/abiotic`,
   or keep your own ownership and run with
